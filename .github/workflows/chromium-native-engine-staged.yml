@@ -32,7 +32,7 @@ jobs:
 
     steps:
       - name: Checkout Helix Browser Repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Verify Self-Hosted Runner Hardware Prerequisites
         run: |
