@@ -86,7 +86,7 @@ jobs:
           sha256sum *.apk > SHA256SUMS.txt
 
       - name: Upload Native Chromium Engine Artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: helix-native-chromium-${{ inputs.chromium_version || '135.0.7049.111' }}
           path: dist-chromium/*
