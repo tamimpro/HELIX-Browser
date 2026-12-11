@@ -19,6 +19,13 @@ android {
     versionCode = 1
     versionName = "1.0.0"
 
+    buildConfigField("String", "ENGINE_FLAVOR", "\"android_system_webview\"")
+    buildConfigField("String", "BUILD_CHANNEL", "\"webview-dev\"")
+    buildConfigField("String", "BUILD_DATE", "\"2026-12-11\"")
+    buildConfigField("String", "PINNED_CHROMIUM_VERSION", "\"159.0.8154.58\"")
+    buildConfigField("String", "PINNED_CHROMIUM_BRANCH", "\"refs/branch-heads/8154\"")
+    buildConfigField("String", "PINNED_CHROMIUM_BASE_COMMIT", "\"5abc82b75a12aba2070f008c93349d463e81dc10\"")
+
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
 

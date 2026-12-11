@@ -1,53 +1,25 @@
-# Helix Browser — Software Architecture
+# Helix Browser — Architecture & Native Chromium Integration
 
-## 1. Two-Tier Engine Strategy
+## 1. Honest Current Engine Status
 
-Helix Browser cleanly separates the **Android UI Shell & Data Layer** (Kotlin + Jetpack Compose + Room + DataStore) from the **Web & Extension Runtime Engine**:
+Helix Browser's UI shell, tab state management, local storage (Room + DataStore), request-level Privacy Shield, and hierarchical Settings are built in Kotlin and Jetpack Compose.
 
-```
-┌────────────────────────────────────────────────────────────────────┐
-│                    Helix Compose UI Shell                          │
-│  Cosmic Homepage • Tab Switcher & Groups • Mobile Side Panel Host  │
-│  Privacy Shield • Bookmarks/History/Downloads • Searchable Settings│
-└───────────────────────────────┬────────────────────────────────────┘
-                                │ MVVM StateFlow (BrowserViewModel)
-┌───────────────────────────────▼────────────────────────────────────┐
-│                     BrowserEngineManager                           │
-│  Tab Pool • Pre-Fetch AdBlock • Reader Extractor • Find-in-Page    │
-│  CRX2/CRX3 Parser • Extension Content Bridge • DownloadManager     │
-└───────────────────────┬──────────────────────────┬─────────────────┘
-                        │                          │
-        ┌───────────────▼─────────────┐  ┌─────────▼──────────────────────┐
-        │ Tier 1 (Gradle APK Default) │  │ Tier 2 (Native Chromium Build) │
-        │ Android System WebView      │  │ Upstream Chromium 135.0.7049.111│
-        │ - Real modern web rendering │  │ - enable_desktop_android_      │
-        │ - Request-level AdBlock     │  │   extensions = true            │
-        │ - Local CRX/ZIP unpacking   │  │ - MV3 Service Workers          │
-        │ - Content-script injection  │  │ - Native chrome.sidePanel      │
-        │ - Local side-panel HTML host│  │ - Native chrome.tabGroups      │
-        └─────────────────────────────┘  └────────────────────────────────┘
-```
+### Current Build Limitation
+- Compiling upstream Chromium `159.0.8154.58` (`refs/branch-heads/8154`, branch base `5abc82b75a12aba2070f008c93349d463e81dc10`) requires `depot_tools`, ~100–150 GB disk space, 32–64 GB RAM, and several hours of Linux x64 `gn`/`ninja` compilation.
+- Because those resources are unavailable in standard Gradle containers and GitHub-hosted runners, the Gradle APK currently runs on **Android System WebView** and is explicitly labeled `webview-dev` in `BuildConfig.BUILD_CHANNEL` and in CI artifacts.
+- **No Silent Misrepresentation**:
+  - `About Helix` inspects live runtime values via `WebView.getCurrentWebViewPackage()` and `WebSettings.getDefaultUserAgent()`.
+  - Tagged production releases in `.github/workflows/android-apk-release.yml` intentionally **fail** unless compiled native Chromium `.so` libraries are present in the APK.
 
-## 2. Package Structure
+## 2. Reproducible Native Chromium Pipeline
 
-- `com.example.data.model`: Immutable UI, Tab, TabGroup, Wallpaper, SearchEngine, and Settings models.
-- `com.example.data.local`:
-  - `HelixDatabase` (Room SQLite, local-only): `shortcuts`, `bookmarks`, `history`, `downloads`, `saved_tabs`, `adblock_rules`, `installed_extensions`, `site_settings`.
-  - `PreferencesRepository` (Jetpack DataStore): Theme, AMOLED black, accent palette, wallpaper atmosphere sliders, privacy & performance switches, JSON export/import.
-- `com.example.privacy`:
-  - `AdBlockEngine`: Lock-free concurrent domain & URL fragment matcher evaluated synchronously inside `shouldInterceptRequest()` before any bytes are downloaded over the network.
-- `com.example.extensions`:
-  - `CrxPackageParser`: Reads binary CRX2/CRX3 headers (`Cr24`), skips header/signature offsets, extracts ZIP payloads safely into app-private storage (`filesDir/helix_extensions/`) with canonical-path Zip-Slip protection, resolves `_locales/*/messages.json`, and parses `manifest.json`.
-  - `ExtensionRuntimeBridge`: Matches `content_scripts.matches` rules against active URLs, injects extension CSS/JS, exposes a `chrome.storage.local` + `chrome.runtime` JS bridge, and publishes the honest `MUSE_API_MATRIX`.
-- `com.example.browser`:
-  - `BrowserEngineManager`: Maintains per-tab WebView instances (preserving scroll/DOM across tab switches), throttles inactive tabs (`onPause`), applies private tab cookie/storage isolation, enforces HTTPS-First upgrades, injects `DNT: 1` / `Sec-GPC: 1`, and forwards WebRTC/Geolocation requests to Android runtime permissions.
-  - `BrowserViewModel`: Coordinates all Flows, session restoration, downloads, bookmarks, history, extensions, and side panel modes.
-- `com.example.ui.*`: Material 3 theme engine, bundled Google Fonts (`Space Grotesk`, `Plus Jakarta Sans`, `JetBrains Mono`), GPU-friendly twinkling starfield canvas, pure-Kotlin ISO/IEC 18004 QR code matrix encoder, and full Compose screens.
+1. **Source Pinning**: [`chromium/pin.json`](../chromium/pin.json) pins the latest generally released Android Stable revision (`159.0.8154.58` as of `2026-12-11`; `160.0.8195.35` is excluded while in Early Stable rollout).
+2. **GN Build Arguments**: [`chromium/args.gn`](../chromium/args.gn) enables `enable_desktop_android_extensions = true` and `enable_guest_view = true`.
+3. **Self-Hosted CI**: [`.github/workflows/chromium-native-engine-staged.yml`](../.github/workflows/chromium-native-engine-staged.yml) checks out `refs/tags/159.0.8154.58`, verifies `chrome/VERSION` against `chromium/pin.json`, compiles `chrome_public_apk`, verifies bundled `libchrome.so`/`libmonochrome.so`, and attaches SHA-256 checksums.
+4. **Update Process**: When a new general Android Stable release is announced on `chromereleases.googleblog.com` / `chromiumdash.appspot.com`, update `chromium/pin.json` and `app/build.gradle.kts` (`PINNED_CHROMIUM_*` fields); CI verifies both files stay strictly in sync.
 
-## 3. Privacy & Security Model
+## 3. Clean Production Install Policy
 
-- **Zero Telemetry**: Helix does not phone home, sync browsing history to third-party servers, or query external ad-blocking APIs.
-- **Zero-Permission Media & File Access**: Uses Android Photo Picker (`PickVisualMedia`) for custom wallpapers and Storage Access Framework (`OpenDocument` / `CreateDocument`) for `.crx`/`.zip` packages and JSON export/import—requiring no broad storage permissions.
-- **Archive Extraction Safety**: All `.crx`/`.zip` archive entries are validated against `targetDir.canonicalPath` before writing to prevent Zip-Slip directory traversal.
-- **Private Session Separation**: Private tabs disable cookies, DOM storage, and disk caching, skip history/session persistence, and flush temporary session state when closed.
-- **Known Limitation**: Browser-side ad blocking prevents blocked third-party network requests from being fetched, but cannot prevent first-party websites from storing data directly submitted to their own servers.
+- Production installs start with **zero** seeded demo tabs, shortcuts, history, bookmarks, downloads, or mock extensions.
+- Default search engine is **Google** (`https://www.google.com/search?q=%s`).
+- All privacy filtering runs locally on-device with zero telemetry.

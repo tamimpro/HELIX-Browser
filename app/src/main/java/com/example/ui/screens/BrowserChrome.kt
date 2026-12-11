@@ -1,7 +1,7 @@
 package com.example.ui.screens
 
+import android.net.Uri
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -16,39 +16,42 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.automirrored.filled.ArrowForward
-import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.ArrowForward
 import androidx.compose.material.icons.filled.Bookmark
-import androidx.compose.material.icons.filled.BookmarkBorder
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.ContentCopy
-import androidx.compose.material.icons.filled.DesktopWindows
-import androidx.compose.material.icons.filled.Download
-import androidx.compose.material.icons.filled.Extension
-import androidx.compose.material.icons.filled.FindInPage
-import androidx.compose.material.icons.filled.History
-import androidx.compose.material.icons.filled.Home
-import androidx.compose.material.icons.filled.KeyboardArrowDown
-import androidx.compose.material.icons.filled.KeyboardArrowUp
-import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.MenuBook
-import androidx.compose.material.icons.filled.Mic
-import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material.icons.filled.QrCode2
-import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.Share
-import androidx.compose.material.icons.filled.Shield
-import androidx.compose.material.icons.filled.Translate
-import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.BookmarkBorder
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.DesktopWindows
+import androidx.compose.material.icons.outlined.Download
+import androidx.compose.material.icons.outlined.Extension
+import androidx.compose.material.icons.outlined.FindInPage
+import androidx.compose.material.icons.outlined.History
+import androidx.compose.material.icons.outlined.Home
+import androidx.compose.material.icons.outlined.KeyboardArrowDown
+import androidx.compose.material.icons.outlined.KeyboardArrowUp
+import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.MenuBook
+import androidx.compose.material.icons.outlined.Mic
+import androidx.compose.material.icons.outlined.MoreVert
+import androidx.compose.material.icons.outlined.QrCode2
+import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.Share
+import androidx.compose.material.icons.outlined.Shield
+import androidx.compose.material.icons.outlined.Translate
+import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -58,12 +61,10 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -73,6 +74,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
@@ -89,6 +91,10 @@ import com.example.data.model.ReaderArticle
 import com.example.ui.components.ScannableQrCodeView
 import com.example.ui.theme.ShieldEmerald
 
+/**
+ * Compact, mainstream-quality browser toolbar with consistent icon sizing,
+ * clean omnibox pill, and maximum vertical space for webpages.
+ */
 @Composable
 fun HelixBrowserBar(
     activeTab: BrowserTab,
@@ -113,6 +119,11 @@ fun HelixBrowserBar(
     var isFocused by remember { mutableStateOf(false) }
     val focusManager = LocalFocusManager.current
 
+    val displayHost = remember(activeTab.url) {
+        if (activeTab.isHomepage) ""
+        else runCatching { Uri.parse(activeTab.url).host?.removePrefix("www.") }.getOrNull() ?: activeTab.url
+    }
+
     val matchingSuggestions = remember(addressText, isFocused, historySuggestions, bookmarkSuggestions) {
         if (!isFocused || addressText.isBlank()) emptyList()
         else {
@@ -128,14 +139,17 @@ fun HelixBrowserBar(
     }
 
     Surface(
-        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
-        tonalElevation = 6.dp,
+        color = MaterialTheme.colorScheme.surface,
+        tonalElevation = 2.dp,
         modifier = modifier
             .fillMaxWidth()
             .then(if (isBottomBar) Modifier.navigationBarsPadding() else Modifier)
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
-            // Suggestions dropdown (above bar when bottom-positioned, below when top-positioned)
+            if (isBottomBar) {
+                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.22f))
+            }
+
             if (isBottomBar && matchingSuggestions.isNotEmpty()) {
                 AddressSuggestionsList(
                     suggestions = matchingSuggestions,
@@ -151,115 +165,123 @@ fun HelixBrowserBar(
                     progress = { activeTab.loadProgress / 100f },
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(2.5.dp),
+                        .height(2.dp),
                     color = MaterialTheme.colorScheme.primary,
                     trackColor = Color.Transparent
                 )
             }
 
-            // Address Pill Row
+            // Compact Omnibox Row
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                // Privacy Shield / Security Badge
                 Surface(
-                    onClick = onOpenShield,
-                    shape = RoundedCornerShape(12.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant,
-                    modifier = Modifier.testTag("toolbar_shield_button")
+                    shape = RoundedCornerShape(22.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+                    border = if (isFocused) BorderStroke(1.2.dp, MaterialTheme.colorScheme.primary) else null,
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(42.dp)
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 9.dp),
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = 4.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        val secure = activeTab.url.startsWith("https://")
-                        Icon(
-                            imageVector = if (adBlockEnabled) Icons.Filled.Shield else Icons.Filled.Lock,
-                            contentDescription = "Privacy Shield and security info",
-                            tint = if (adBlockEnabled || secure) ShieldEmerald else MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        if (activeTab.blockedCount > 0) {
-                            Spacer(Modifier.width(4.dp))
-                            Text(
-                                text = "${activeTab.blockedCount}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = ShieldEmerald
+                        // Subtle security / shield icon inside the address pill
+                        IconButton(
+                            onClick = onOpenShield,
+                            modifier = Modifier
+                                .size(36.dp)
+                                .testTag("toolbar_shield_button")
+                        ) {
+                            val secure = activeTab.url.startsWith("https://")
+                            Icon(
+                                imageVector = when {
+                                    activeTab.isHomepage -> Icons.Outlined.Search
+                                    adBlockEnabled -> Icons.Outlined.Shield
+                                    else -> Icons.Outlined.Lock
+                                },
+                                contentDescription = "Site security and Privacy Shield",
+                                tint = when {
+                                    activeTab.isHomepage -> MaterialTheme.colorScheme.onSurfaceVariant
+                                    secure || adBlockEnabled -> ShieldEmerald
+                                    else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                                modifier = Modifier.size(18.dp)
                             )
                         }
-                    }
-                }
 
-                // Editable Address Bar
-                Surface(
-                    shape = RoundedCornerShape(16.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f),
-                    border = if (isFocused) BorderStroke(1.2.dp, MaterialTheme.colorScheme.primary) else null,
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        OutlinedTextField(
-                            value = addressText,
-                            onValueChange = { addressText = it },
-                            placeholder = {
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(horizontal = 2.dp),
+                            contentAlignment = Alignment.CenterStart
+                        ) {
+                            val shownText = if (isFocused) addressText else displayHost
+                            if (shownText.isEmpty()) {
                                 Text(
-                                    text = if (activeTab.isPrivate) "Private search or URL" else "Search or enter URL",
+                                    text = if (activeTab.isPrivate) "Search privately or type URL" else "Search or type URL",
                                     style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
-                            },
-                            singleLine = true,
-                            textStyle = MaterialTheme.typography.bodyMedium,
-                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
-                            keyboardActions = KeyboardActions(
-                                onGo = {
-                                    focusManager.clearFocus()
-                                    onNavigate(addressText)
-                                }
-                            ),
-                            colors = OutlinedTextFieldDefaults.colors(
-                                focusedBorderColor = Color.Transparent,
-                                unfocusedBorderColor = Color.Transparent
-                            ),
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(48.dp)
-                                .onFocusChanged { isFocused = it.isFocused }
-                                .testTag("address_bar_input")
-                        )
+                            }
+                            BasicTextField(
+                                value = if (isFocused) addressText else displayHost,
+                                onValueChange = { addressText = it },
+                                singleLine = true,
+                                textStyle = MaterialTheme.typography.bodyMedium.copy(
+                                    color = MaterialTheme.colorScheme.onSurface
+                                ),
+                                cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
+                                keyboardActions = KeyboardActions(
+                                    onGo = {
+                                        focusManager.clearFocus()
+                                        onNavigate(addressText)
+                                    }
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .onFocusChanged { focusState ->
+                                        isFocused = focusState.isFocused
+                                        if (focusState.isFocused) addressText = activeTab.url
+                                    }
+                                    .testTag("address_bar_input")
+                            )
+                        }
 
                         if (isFocused && addressText.isNotEmpty()) {
                             IconButton(
                                 onClick = { addressText = "" },
-                                modifier = Modifier.size(40.dp)
+                                modifier = Modifier.size(36.dp)
                             ) {
-                                Icon(Icons.Filled.Close, contentDescription = "Clear URL", modifier = Modifier.size(18.dp))
+                                Icon(Icons.Outlined.Close, contentDescription = "Clear", modifier = Modifier.size(18.dp))
                             }
                         } else if (activeTab.isHomepage) {
                             IconButton(
                                 onClick = onVoiceSearch,
-                                modifier = Modifier.size(40.dp)
+                                modifier = Modifier.size(36.dp)
                             ) {
-                                Icon(Icons.Filled.Mic, contentDescription = "Voice search", modifier = Modifier.size(18.dp))
+                                Icon(Icons.Outlined.Mic, contentDescription = "Voice search", modifier = Modifier.size(18.dp))
                             }
                         } else {
                             IconButton(
                                 onClick = onReloadOrStop,
                                 modifier = Modifier
-                                    .size(40.dp)
+                                    .size(36.dp)
                                     .testTag("toolbar_reload_button")
                             ) {
                                 Icon(
-                                    imageVector = if (activeTab.isLoading) Icons.Filled.Close else Icons.Filled.Refresh,
-                                    contentDescription = if (activeTab.isLoading) "Stop loading" else "Reload page",
+                                    imageVector = if (activeTab.isLoading) Icons.Outlined.Close else Icons.Outlined.Refresh,
+                                    contentDescription = if (activeTab.isLoading) "Stop" else "Reload",
                                     modifier = Modifier.size(18.dp)
                                 )
                             }
@@ -267,24 +289,27 @@ fun HelixBrowserBar(
                     }
                 }
 
-                // Extension Side Panel quick toggle
+                // Compact Extension Panel Button
                 IconButton(
                     onClick = onToggleExtensionPanel,
-                    modifier = Modifier.testTag("toolbar_extension_panel_button")
+                    modifier = Modifier
+                        .size(40.dp)
+                        .testTag("toolbar_extension_panel_button")
                 ) {
                     Icon(
-                        imageVector = Icons.Filled.Extension,
-                        contentDescription = "Toggle Extension Side Panel",
-                        tint = MaterialTheme.colorScheme.primary
+                        imageVector = Icons.Outlined.Extension,
+                        contentDescription = "Extension panel",
+                        modifier = Modifier.size(21.dp)
                     )
                 }
             }
 
-            // Navigation Controls Row
+            // Balanced 5-Action Navigation Row
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 6.dp, vertical = 2.dp),
+                    .height(44.dp)
+                    .padding(horizontal = 4.dp),
                 horizontalArrangement = Arrangement.SpaceEvenly,
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -293,7 +318,7 @@ fun HelixBrowserBar(
                     enabled = activeTab.canGoBack || !activeTab.isHomepage,
                     modifier = Modifier.testTag("nav_back_button")
                 ) {
-                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                    Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Back", modifier = Modifier.size(22.dp))
                 }
 
                 IconButton(
@@ -301,30 +326,29 @@ fun HelixBrowserBar(
                     enabled = activeTab.canGoForward,
                     modifier = Modifier.testTag("nav_forward_button")
                 ) {
-                    Icon(Icons.AutoMirrored.Filled.ArrowForward, contentDescription = "Forward")
+                    Icon(Icons.AutoMirrored.Outlined.ArrowForward, contentDescription = "Forward", modifier = Modifier.size(22.dp))
                 }
 
                 IconButton(
                     onClick = onGoHome,
                     modifier = Modifier.testTag("nav_home_button")
                 ) {
-                    Icon(Icons.Filled.Home, contentDescription = "Cosmic Homepage")
+                    Icon(Icons.Outlined.Home, contentDescription = "Home", modifier = Modifier.size(22.dp))
                 }
 
-                // Tab Switcher Counter Pill
                 Surface(
                     onClick = onOpenTabs,
-                    shape = RoundedCornerShape(9.dp),
+                    shape = RoundedCornerShape(7.dp),
                     color = Color.Transparent,
-                    border = BorderStroke(1.8.dp, MaterialTheme.colorScheme.onSurface),
+                    border = BorderStroke(1.6.dp, MaterialTheme.colorScheme.onSurface),
                     modifier = Modifier
-                        .size(width = 32.dp, height = 28.dp)
+                        .size(width = 24.dp, height = 24.dp)
                         .testTag("nav_tabs_button")
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Text(
                             text = if (tabCount > 99) "∞" else "$tabCount",
-                            style = MaterialTheme.typography.labelMedium,
+                            style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.Bold
                         )
                     }
@@ -334,18 +358,21 @@ fun HelixBrowserBar(
                     onClick = onOpenMenu,
                     modifier = Modifier.testTag("nav_menu_button")
                 ) {
-                    Icon(Icons.Filled.MoreVert, contentDescription = "Browser Menu")
+                    Icon(Icons.Outlined.MoreVert, contentDescription = "Menu", modifier = Modifier.size(22.dp))
                 }
             }
 
-            if (!isBottomBar && matchingSuggestions.isNotEmpty()) {
-                AddressSuggestionsList(
-                    suggestions = matchingSuggestions,
-                    onSelect = { url ->
-                        focusManager.clearFocus()
-                        onNavigate(url)
-                    }
-                )
+            if (!isBottomBar) {
+                if (matchingSuggestions.isNotEmpty()) {
+                    AddressSuggestionsList(
+                        suggestions = matchingSuggestions,
+                        onSelect = { url ->
+                            focusManager.clearFocus()
+                            onNavigate(url)
+                        }
+                    )
+                }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.22f))
             }
         }
     }
@@ -370,7 +397,7 @@ private fun AddressSuggestionsList(
                     .padding(vertical = 8.dp, horizontal = 6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Icon(Icons.Filled.History, null, modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                Icon(Icons.Outlined.History, null, modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                 Spacer(Modifier.width(10.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(title, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -378,7 +405,7 @@ private fun AddressSuggestionsList(
                 }
             }
         }
-        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
+        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f))
     }
 }
 
@@ -393,7 +420,7 @@ fun FindInPageBar(
     var query by remember { mutableStateOf("") }
     Surface(
         color = MaterialTheme.colorScheme.surface,
-        tonalElevation = 8.dp,
+        tonalElevation = 4.dp,
         modifier = Modifier
             .fillMaxWidth()
             .testTag("find_in_page_bar")
@@ -420,9 +447,9 @@ fun FindInPageBar(
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
-            IconButton(onClick = onPrev) { Icon(Icons.Filled.KeyboardArrowUp, contentDescription = "Previous match") }
-            IconButton(onClick = onNext) { Icon(Icons.Filled.KeyboardArrowDown, contentDescription = "Next match") }
-            IconButton(onClick = onClose) { Icon(Icons.Filled.Close, contentDescription = "Close find bar") }
+            IconButton(onClick = onPrev) { Icon(Icons.Outlined.KeyboardArrowUp, contentDescription = "Previous") }
+            IconButton(onClick = onNext) { Icon(Icons.Outlined.KeyboardArrowDown, contentDescription = "Next") }
+            IconButton(onClick = onClose) { Icon(Icons.Outlined.Close, contentDescription = "Close find bar") }
         }
     }
 }
@@ -452,60 +479,58 @@ fun BrowserMenuSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 18.dp, vertical = 6.dp)
+                .padding(horizontal = 16.dp, vertical = 4.dp)
                 .navigationBarsPadding(),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            // Top quick action icon strip
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceEvenly
             ) {
                 MenuQuickTile(
-                    icon = if (isBookmarked) Icons.Filled.Bookmark else Icons.Filled.BookmarkBorder,
-                    label = if (isBookmarked) "Saved" else "Bookmark",
+                    icon = if (isBookmarked) Icons.Filled.Bookmark else Icons.Outlined.BookmarkBorder,
+                    label = if (isBookmarked) "Bookmarked" else "Bookmark",
                     active = isBookmarked,
                     onClick = { onToggleBookmark(); onDismiss() }
                 )
                 MenuQuickTile(
-                    icon = Icons.Filled.Share,
+                    icon = Icons.Outlined.Share,
                     label = "Share",
                     onClick = { onSharePage(); onDismiss() }
                 )
                 MenuQuickTile(
-                    icon = Icons.Filled.ContentCopy,
-                    label = "Copy URL",
+                    icon = Icons.Outlined.ContentCopy,
+                    label = "Copy link",
                     onClick = { onCopyUrl(); onDismiss() }
                 )
                 MenuQuickTile(
-                    icon = Icons.Filled.QrCode2,
-                    label = "QR Code",
+                    icon = Icons.Outlined.QrCode2,
+                    label = "QR code",
                     onClick = { onShowQrCode(); onDismiss() }
                 )
             }
 
-            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
+            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f))
 
-            // Primary Tools Grid (2 columns)
             val entries = listOf(
-                Triple(Icons.Filled.Add, "New Tab") { onNewTab() },
-                Triple(Icons.Filled.VisibilityOff, "New Private Tab") { onNewPrivateTab() },
-                Triple(Icons.Filled.Extension, "Extensions & Muse") { onOpenOverlay(OverlayScreen.EXTENSIONS) },
-                Triple(Icons.Filled.Shield, "Privacy Shield") { onOpenOverlay(OverlayScreen.PRIVACY_SHIELD) },
-                Triple(Icons.Filled.Bookmark, "Bookmarks") { onOpenOverlay(OverlayScreen.BOOKMARKS) },
-                Triple(Icons.Filled.History, "History") { onOpenOverlay(OverlayScreen.HISTORY) },
-                Triple(Icons.Filled.Download, "Downloads") { onOpenOverlay(OverlayScreen.DOWNLOADS) },
-                Triple(Icons.Filled.Settings, "Settings") { onOpenOverlay(OverlayScreen.SETTINGS) },
-                Triple(Icons.Filled.DesktopWindows, if (activeTab.isDesktopMode) "Mobile Site" else "Desktop Site") { onToggleDesktopSite() },
-                Triple(Icons.Filled.MenuBook, "Reader Mode") { onOpenReaderMode() },
-                Triple(Icons.Filled.FindInPage, "Find in Page") { onOpenFindInPage() },
-                Triple(Icons.Filled.Translate, "Translate Page") { onTranslatePage() }
+                Triple(Icons.Outlined.Add, "New tab") { onNewTab() },
+                Triple(Icons.Outlined.VisibilityOff, "New private tab") { onNewPrivateTab() },
+                Triple(Icons.Outlined.BookmarkBorder, "Bookmarks") { onOpenOverlay(OverlayScreen.BOOKMARKS) },
+                Triple(Icons.Outlined.History, "History") { onOpenOverlay(OverlayScreen.HISTORY) },
+                Triple(Icons.Outlined.Download, "Downloads") { onOpenOverlay(OverlayScreen.DOWNLOADS) },
+                Triple(Icons.Outlined.Extension, "Extensions") { onOpenOverlay(OverlayScreen.EXTENSIONS) },
+                Triple(Icons.Outlined.Shield, "Privacy Shield") { onOpenOverlay(OverlayScreen.PRIVACY_SHIELD) },
+                Triple(Icons.Outlined.Settings, "Settings") { onOpenOverlay(OverlayScreen.SETTINGS) },
+                Triple(Icons.Outlined.DesktopWindows, if (activeTab.isDesktopMode) "Mobile site" else "Desktop site") { onToggleDesktopSite() },
+                Triple(Icons.Outlined.MenuBook, "Reader mode") { onOpenReaderMode() },
+                Triple(Icons.Outlined.FindInPage, "Find in page") { onOpenFindInPage() },
+                Triple(Icons.Outlined.Translate, "Translate") { onTranslatePage() }
             )
 
             entries.chunked(2).forEach { pair ->
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     pair.forEach { (icon, title, action) ->
                         Surface(
@@ -513,17 +538,17 @@ fun BrowserMenuSheet(
                                 onDismiss()
                                 action()
                             },
-                            shape = RoundedCornerShape(14.dp),
-                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.48f),
                             modifier = Modifier.weight(1f)
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 11.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Icon(icon, contentDescription = title, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
+                                Icon(icon, contentDescription = title, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(20.dp))
                                 Spacer(Modifier.width(10.dp))
-                                Text(title, style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                         }
                     }
@@ -548,15 +573,16 @@ private fun MenuQuickTile(
             .padding(horizontal = 8.dp, vertical = 4.dp)
     ) {
         Surface(
-            shape = RoundedCornerShape(14.dp),
-            color = if (active) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
-            modifier = Modifier.size(46.dp)
+            shape = RoundedCornerShape(12.dp),
+            color = if (active) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+            modifier = Modifier.size(44.dp)
         ) {
             Box(contentAlignment = Alignment.Center) {
                 Icon(
                     icon,
                     contentDescription = label,
-                    tint = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                    tint = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.size(20.dp)
                 )
             }
         }
@@ -577,7 +603,13 @@ fun ReaderModeOverlay(
     val bgColor = if (sepiaMode) Color(0xFFF6EFE2) else MaterialTheme.colorScheme.background
     val textColor = if (sepiaMode) Color(0xFF282018) else MaterialTheme.colorScheme.onBackground
 
-    Surface(color = bgColor, modifier = Modifier.fillMaxSize()) {
+    Surface(
+        color = bgColor,
+        modifier = Modifier
+            .fillMaxSize()
+            .statusBarsPadding()
+            .navigationBarsPadding()
+    ) {
         Column(modifier = Modifier.fillMaxSize()) {
             Row(
                 modifier = Modifier
@@ -586,20 +618,11 @@ fun ReaderModeOverlay(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 IconButton(onClick = onClose) {
-                    Icon(Icons.Filled.Close, contentDescription = "Exit Reader Mode", tint = textColor)
+                    Icon(Icons.Outlined.Close, contentDescription = "Exit Reader Mode", tint = textColor)
                 }
-                Text(
-                    text = "Reader Mode",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = textColor,
-                    modifier = Modifier.weight(1f)
-                )
-                TextButton(onClick = { fontSizeSp = (fontSizeSp - 2f).coerceAtLeast(13f) }) {
-                    Text("A-", color = textColor)
-                }
-                TextButton(onClick = { fontSizeSp = (fontSizeSp + 2f).coerceAtMost(26f) }) {
-                    Text("A+", color = textColor)
-                }
+                Text("Reader mode", style = MaterialTheme.typography.titleMedium, color = textColor, modifier = Modifier.weight(1f))
+                TextButton(onClick = { fontSizeSp = (fontSizeSp - 2f).coerceAtLeast(13f) }) { Text("A-", color = textColor) }
+                TextButton(onClick = { fontSizeSp = (fontSizeSp + 2f).coerceAtMost(26f) }) { Text("A+", color = textColor) }
                 TextButton(onClick = { sepiaMode = !sepiaMode }) {
                     Text(if (sepiaMode) "Theme" else "Sepia", color = MaterialTheme.colorScheme.primary)
                 }
@@ -614,29 +637,16 @@ fun ReaderModeOverlay(
             ) {
                 item {
                     Spacer(Modifier.height(8.dp))
-                    Text(
-                        text = article.siteName.uppercase(),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.primary
-                    )
+                    Text(article.siteName.uppercase(), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
                     Spacer(Modifier.height(6.dp))
-                    Text(
-                        text = article.title,
-                        style = MaterialTheme.typography.headlineMedium,
-                        color = textColor
-                    )
+                    Text(article.title, style = MaterialTheme.typography.headlineMedium, color = textColor)
                     if (article.byline.isNotBlank()) {
                         Spacer(Modifier.height(4.dp))
                         Text(article.byline, style = MaterialTheme.typography.bodySmall, color = textColor.copy(alpha = 0.7f))
                     }
                 }
                 items(article.paragraphs) { para ->
-                    Text(
-                        text = para,
-                        fontSize = fontSizeSp.sp,
-                        lineHeight = (fontSizeSp * 1.55f).sp,
-                        color = textColor
-                    )
+                    Text(para, fontSize = fontSizeSp.sp, lineHeight = (fontSizeSp * 1.55f).sp, color = textColor)
                 }
                 item { Spacer(Modifier.height(32.dp)) }
             }
@@ -652,7 +662,7 @@ fun UrlQrDialog(
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Share via QR Code") },
+        title = { Text("QR code") },
         text = {
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -669,11 +679,7 @@ fun UrlQrDialog(
                 )
             }
         },
-        confirmButton = {
-            TextButton(onClick = { onCopy(); onDismiss() }) { Text("Copy URL") }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Close") }
-        }
+        confirmButton = { TextButton(onClick = { onCopy(); onDismiss() }) { Text("Copy link") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Close") } }
     )
 }

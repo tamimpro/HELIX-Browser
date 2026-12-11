@@ -2,11 +2,10 @@ package com.example.ui.screens
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -16,8 +15,10 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
@@ -29,27 +30,23 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.AutoAwesome
-import androidx.compose.material.icons.filled.Bookmark
-import androidx.compose.material.icons.filled.Download
-import androidx.compose.material.icons.filled.Extension
-import androidx.compose.material.icons.filled.History
-import androidx.compose.material.icons.filled.Image
-import androidx.compose.material.icons.filled.Mic
-import androidx.compose.material.icons.filled.PrivacyTip
-import androidx.compose.material.icons.filled.Public
-import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.Shield
-import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.Delete
-import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.Download
+import androidx.compose.material.icons.outlined.Extension
+import androidx.compose.material.icons.outlined.History
+import androidx.compose.material.icons.outlined.Image
+import androidx.compose.material.icons.outlined.Mic
+import androidx.compose.material.icons.outlined.Public
 import androidx.compose.material.icons.outlined.Restore
+import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -78,16 +75,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.example.R
 import com.example.data.local.BookmarkEntity
 import com.example.data.local.HistoryEntity
 import com.example.data.local.ShortcutEntity
 import com.example.data.model.BrowserSettings
 import com.example.data.model.OverlayScreen
 import com.example.data.model.WallpaperPreset
-import com.example.privacy.PrivacyShieldStats
 import com.example.ui.components.CosmicBackground
-import com.example.ui.theme.ShieldEmerald
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -98,7 +92,6 @@ fun CosmicHomepageScreen(
     recentHistory: List<HistoryEntity>,
     frequentSites: List<HistoryEntity>,
     bookmarks: List<BookmarkEntity>,
-    shieldStats: PrivacyShieldStats,
     onNavigateUrl: (String) -> Unit,
     onVoiceSearch: () -> Unit,
     onOpenOverlay: (OverlayScreen) -> Unit,
@@ -111,7 +104,7 @@ fun CosmicHomepageScreen(
     var editingShortcut by remember { mutableStateOf<ShortcutEntity?>(null) }
     var showAddShortcutDialog by remember { mutableStateOf(false) }
 
-    val glassColor = Color(0xFF0C1326).copy(alpha = settings.cardOpacity.coerceIn(0.32f, 0.92f))
+    val glassColor = Color(0xFF0C1222).copy(alpha = settings.cardOpacity.coerceIn(0.40f, 0.92f))
     val glassBorder = Color.White.copy(alpha = 0.14f)
 
     Box(modifier = modifier.fillMaxSize()) {
@@ -124,118 +117,96 @@ fun CosmicHomepageScreen(
             LazyColumn(
                 modifier = Modifier
                     .fillMaxSize()
-                    .widthIn(max = 640.dp),
-                contentPadding = PaddingValues(horizontal = 20.dp, vertical = 20.dp),
+                    .widthIn(max = 620.dp),
+                contentPadding = PaddingValues(horizontal = 20.dp, vertical = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(20.dp)
             ) {
-                // Top Brand Header + Wallpaper Studio button
+                // Restrained top utility strip (no duplicate logos or promotional badges)
                 item {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Image(
-                                painter = painterResource(id = R.drawable.img_helix_icon_clean),
-                                contentDescription = "Helix Browser Emblem",
-                                modifier = Modifier
-                                    .size(38.dp)
-                                    .clip(CircleShape)
-                            )
-                            Spacer(Modifier.width(12.dp))
-                            Column {
-                                Text(
-                                    text = if (isPrivateMode) "Helix Private" else "Helix",
-                                    style = MaterialTheme.typography.headlineSmall,
-                                    color = Color.White,
-                                    fontWeight = FontWeight.Bold
-                                )
-                                Text(
-                                    text = if (isPrivateMode) "Zero history • Isolated session" else "Window into the Universe",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = Color.White.copy(alpha = 0.72f)
-                                )
-                            }
-                        }
-
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        if (isPrivateMode) {
                             Surface(
-                                onClick = { onOpenOverlay(OverlayScreen.PRIVACY_SHIELD) },
                                 shape = RoundedCornerShape(50),
                                 color = glassColor,
-                                border = BorderStroke(1.dp, ShieldEmerald.copy(alpha = 0.45f)),
-                                modifier = Modifier.testTag("home_shield_pill")
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f))
                             ) {
                                 Row(
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Icon(
-                                        imageVector = Icons.Filled.Shield,
-                                        contentDescription = "Privacy Shield",
-                                        tint = ShieldEmerald,
+                                        Icons.Outlined.VisibilityOff,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
                                         modifier = Modifier.size(16.dp)
                                     )
-                                    Spacer(Modifier.width(5.dp))
+                                    Spacer(Modifier.width(6.dp))
                                     Text(
-                                        text = "${shieldStats.totalBlocked}",
-                                        style = MaterialTheme.typography.labelMedium,
+                                        text = "Private tab",
+                                        style = MaterialTheme.typography.labelLarge,
                                         color = Color.White
                                     )
                                 }
                             }
-                            Surface(
-                                onClick = { onOpenOverlay(OverlayScreen.WALLPAPER_STUDIO) },
-                                shape = CircleShape,
-                                color = glassColor,
-                                border = BorderStroke(1.dp, glassBorder),
-                                modifier = Modifier
-                                    .size(40.dp)
-                                    .testTag("home_wallpaper_studio_btn")
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(
-                                        imageVector = Icons.Filled.AutoAwesome,
-                                        contentDescription = "Customize cosmic wallpaper",
-                                        tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(20.dp)
-                                    )
-                                }
+                        } else {
+                            Spacer(Modifier.width(1.dp))
+                        }
+
+                        Surface(
+                            onClick = { onOpenOverlay(OverlayScreen.WALLPAPER_STUDIO) },
+                            shape = CircleShape,
+                            color = glassColor,
+                            border = BorderStroke(1.dp, glassBorder),
+                            modifier = Modifier
+                                .size(40.dp)
+                                .testTag("home_wallpaper_studio_btn")
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Tune,
+                                    contentDescription = "Customize homepage wallpaper",
+                                    tint = Color.White.copy(alpha = 0.88f),
+                                    modifier = Modifier.size(20.dp)
+                                )
                             }
                         }
                     }
                 }
 
-                // Hero Search / Address Pill
+                // Clean Search Pill
                 item {
+                    Spacer(Modifier.height(12.dp))
                     Surface(
-                        shape = RoundedCornerShape(24.dp),
+                        shape = RoundedCornerShape(28.dp),
                         color = glassColor,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
+                        border = BorderStroke(1.dp, glassBorder),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 10.dp, vertical = 4.dp),
+                                .padding(horizontal = 8.dp, vertical = 2.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Icon(
-                                imageVector = Icons.Filled.Search,
+                                imageVector = Icons.Outlined.Search,
                                 contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
+                                tint = Color.White.copy(alpha = 0.78f),
                                 modifier = Modifier
-                                    .padding(start = 8.dp)
-                                    .size(22.dp)
+                                    .padding(start = 10.dp)
+                                    .size(20.dp)
                             )
                             OutlinedTextField(
                                 value = searchInput,
                                 onValueChange = { searchInput = it },
                                 placeholder = {
                                     Text(
-                                        text = "Search ${settings.searchEngine.displayName} or enter URL",
-                                        color = Color.White.copy(alpha = 0.62f),
+                                        text = "Search ${settings.searchEngine.displayName} or type URL",
+                                        color = Color.White.copy(alpha = 0.65f),
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
@@ -266,7 +237,7 @@ fun CosmicHomepageScreen(
                                 modifier = Modifier.testTag("homepage_voice_search_btn")
                             ) {
                                 Icon(
-                                    imageVector = Icons.Filled.Mic,
+                                    imageVector = Icons.Outlined.Mic,
                                     contentDescription = "Voice search",
                                     tint = Color.White.copy(alpha = 0.85f)
                                 )
@@ -275,67 +246,59 @@ fun CosmicHomepageScreen(
                     }
                 }
 
-                // Quick Access Action Chips (Bookmarks, Downloads, Private, Extensions, Settings)
+                // Compact Quick Access Strip
                 item {
-                    LazyRow(
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         item {
-                            CosmicQuickActionChip(
-                                icon = Icons.Filled.Extension,
-                                label = "Extensions",
-                                glassColor = glassColor,
-                                accentTint = MaterialTheme.colorScheme.primary,
-                                testTag = "home_extensions_chip",
-                                onClick = { onOpenOverlay(OverlayScreen.EXTENSIONS) }
-                            )
-                        }
-                        item {
-                            CosmicQuickActionChip(
-                                icon = Icons.Filled.Bookmark,
+                            HomepageUtilityChip(
+                                icon = Icons.Outlined.BookmarkBorder,
                                 label = "Bookmarks",
                                 glassColor = glassColor,
-                                accentTint = Color(0xFFFBBF24),
                                 testTag = "home_bookmarks_chip",
                                 onClick = { onOpenOverlay(OverlayScreen.BOOKMARKS) }
                             )
                         }
                         item {
-                            CosmicQuickActionChip(
-                                icon = Icons.Filled.Download,
-                                label = "Downloads",
-                                glassColor = glassColor,
-                                accentTint = Color(0xFF34D399),
-                                testTag = "home_downloads_chip",
-                                onClick = { onOpenOverlay(OverlayScreen.DOWNLOADS) }
-                            )
-                        }
-                        item {
-                            CosmicQuickActionChip(
-                                icon = Icons.Filled.VisibilityOff,
-                                label = "Private",
-                                glassColor = glassColor,
-                                accentTint = Color(0xFFC084FC),
-                                testTag = "home_private_chip",
-                                onClick = onNewPrivateTab
-                            )
-                        }
-                        item {
-                            CosmicQuickActionChip(
-                                icon = Icons.Filled.History,
+                            HomepageUtilityChip(
+                                icon = Icons.Outlined.History,
                                 label = "History",
                                 glassColor = glassColor,
-                                accentTint = Color(0xFF93C5FD),
                                 testTag = "home_history_chip",
                                 onClick = { onOpenOverlay(OverlayScreen.HISTORY) }
                             )
                         }
                         item {
-                            CosmicQuickActionChip(
-                                icon = Icons.Filled.Settings,
+                            HomepageUtilityChip(
+                                icon = Icons.Outlined.Download,
+                                label = "Downloads",
+                                glassColor = glassColor,
+                                testTag = "home_downloads_chip",
+                                onClick = { onOpenOverlay(OverlayScreen.DOWNLOADS) }
+                            )
+                        }
+                        item {
+                            HomepageUtilityChip(
+                                icon = Icons.Outlined.Extension,
+                                label = "Extensions",
+                                glassColor = glassColor,
+                                testTag = "home_extensions_chip",
+                                onClick = { onOpenOverlay(OverlayScreen.EXTENSIONS) }
+                            )
+                        }
+                        item {
+                            HomepageUtilityChip(
+                                icon = Icons.Outlined.VisibilityOff,
+                                label = "Private",
+                                glassColor = glassColor,
+                                testTag = "home_private_chip",
+                                onClick = onNewPrivateTab
+                            )
+                        }
+                        item {
+                            HomepageUtilityChip(
+                                icon = Icons.Outlined.Settings,
                                 label = "Settings",
                                 glassColor = glassColor,
-                                accentTint = Color(0xFFE2E8F0),
                                 testTag = "home_settings_chip",
                                 onClick = { onOpenOverlay(OverlayScreen.SETTINGS) }
                             )
@@ -343,7 +306,7 @@ fun CosmicHomepageScreen(
                     }
                 }
 
-                // Astronomy & Custom Shortcuts Grid
+                // User Shortcuts Section (clean empty state when no shortcuts exist)
                 item {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -351,15 +314,16 @@ fun CosmicHomepageScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = "Observatory & Shortcuts",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = Color.White
+                            text = "Shortcuts",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = Color.White.copy(alpha = 0.90f),
+                            fontWeight = FontWeight.SemiBold
                         )
                         TextButton(
                             onClick = { showAddShortcutDialog = true },
                             modifier = Modifier.testTag("home_add_shortcut_btn")
                         ) {
-                            Icon(Icons.Filled.Add, null, modifier = Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
+                            Icon(Icons.Outlined.Add, null, modifier = Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
                             Spacer(Modifier.width(4.dp))
                             Text("Add", color = MaterialTheme.colorScheme.primary)
                         }
@@ -367,84 +331,105 @@ fun CosmicHomepageScreen(
 
                     Spacer(Modifier.height(6.dp))
 
-                    val rows = shortcuts.chunked(2)
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        rows.forEach { pair ->
+                    if (shortcuts.isEmpty()) {
+                        Surface(
+                            onClick = { showAddShortcutDialog = true },
+                            shape = RoundedCornerShape(16.dp),
+                            color = glassColor,
+                            border = BorderStroke(1.dp, glassBorder),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
                             Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                modifier = Modifier.padding(16.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
                             ) {
-                                pair.forEach { item ->
-                                    Surface(
-                                        shape = RoundedCornerShape(18.dp),
-                                        color = glassColor,
-                                        border = BorderStroke(1.dp, glassBorder),
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .combinedClickable(
-                                                onClick = { onNavigateUrl(item.url) },
-                                                onLongClick = { editingShortcut = item }
-                                            )
-                                            .testTag("shortcut_card_${item.id}")
-                                    ) {
-                                        Row(
-                                            modifier = Modifier.padding(14.dp),
-                                            verticalAlignment = Alignment.CenterVertically
+                                Text(
+                                    text = "No shortcuts yet",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = Color.White.copy(alpha = 0.72f)
+                                )
+                                Text(
+                                    text = "Add shortcut",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                        }
+                    } else {
+                        val rows = shortcuts.chunked(2)
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            rows.forEach { pair ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    pair.forEach { item ->
+                                        Surface(
+                                            shape = RoundedCornerShape(16.dp),
+                                            color = glassColor,
+                                            border = BorderStroke(1.dp, glassBorder),
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .combinedClickable(
+                                                    onClick = { onNavigateUrl(item.url) },
+                                                    onLongClick = { editingShortcut = item }
+                                                )
+                                                .testTag("shortcut_card_${item.id}")
                                         ) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .size(36.dp)
-                                                    .clip(CircleShape)
-                                                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.22f)),
-                                                contentAlignment = Alignment.Center
+                                            Row(
+                                                modifier = Modifier.padding(12.dp),
+                                                verticalAlignment = Alignment.CenterVertically
                                             ) {
-                                                Text(
-                                                    text = item.title.take(1).uppercase(),
-                                                    style = MaterialTheme.typography.titleMedium,
-                                                    color = MaterialTheme.colorScheme.primary,
-                                                    fontWeight = FontWeight.Bold
-                                                )
-                                            }
-                                            Spacer(Modifier.width(10.dp))
-                                            Column(modifier = Modifier.weight(1f)) {
-                                                Text(
-                                                    text = item.title,
-                                                    style = MaterialTheme.typography.titleSmall,
-                                                    color = Color.White,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis
-                                                )
-                                                Text(
-                                                    text = item.category,
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = Color.White.copy(alpha = 0.62f),
-                                                    maxLines = 1
-                                                )
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(34.dp)
+                                                        .clip(CircleShape)
+                                                        .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.22f)),
+                                                    contentAlignment = Alignment.Center
+                                                ) {
+                                                    Text(
+                                                        text = item.title.take(1).uppercase(),
+                                                        style = MaterialTheme.typography.titleSmall,
+                                                        color = MaterialTheme.colorScheme.primary,
+                                                        fontWeight = FontWeight.Bold
+                                                    )
+                                                }
+                                                Spacer(Modifier.width(10.dp))
+                                                Column(modifier = Modifier.weight(1f)) {
+                                                    Text(
+                                                        text = item.title,
+                                                        style = MaterialTheme.typography.titleSmall,
+                                                        color = Color.White,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                    Text(
+                                                        text = item.url.removePrefix("https://").removePrefix("http://"),
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = Color.White.copy(alpha = 0.60f),
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                }
                                             }
                                         }
                                     }
-                                }
-                                if (pair.size == 1) {
-                                    Spacer(Modifier.weight(1f))
+                                    if (pair.size == 1) Spacer(Modifier.weight(1f))
                                 }
                             }
                         }
                     }
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        text = "Tip: Long-press any shortcut to edit or remove it.",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = Color.White.copy(alpha = 0.55f)
-                    )
                 }
 
-                // Frequent & Recently Visited
+                // Frequent & Recently Visited (only shown once real history exists)
                 if (settings.showRecentOnHomepage && !isPrivateMode && (frequentSites.isNotEmpty() || recentHistory.isNotEmpty())) {
                     item {
                         Text(
-                            text = if (frequentSites.isNotEmpty()) "Frequently Visited" else "Recently Visited",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = Color.White
+                            text = if (frequentSites.isNotEmpty()) "Most visited" else "Recently visited",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = Color.White.copy(alpha = 0.90f),
+                            fontWeight = FontWeight.SemiBold
                         )
                         Spacer(Modifier.height(8.dp))
                         val displayList = (if (frequentSites.isNotEmpty()) frequentSites else recentHistory).take(6)
@@ -452,15 +437,15 @@ fun CosmicHomepageScreen(
                             items(displayList, key = { it.id }) { hist ->
                                 Surface(
                                     onClick = { onNavigateUrl(hist.url) },
-                                    shape = RoundedCornerShape(16.dp),
+                                    shape = RoundedCornerShape(14.dp),
                                     color = glassColor,
                                     border = BorderStroke(1.dp, glassBorder),
-                                    modifier = Modifier.width(168.dp)
+                                    modifier = Modifier.width(164.dp)
                                 ) {
                                     Column(modifier = Modifier.padding(12.dp)) {
                                         Row(verticalAlignment = Alignment.CenterVertically) {
                                             Icon(
-                                                Icons.Filled.Public,
+                                                Icons.Outlined.Public,
                                                 contentDescription = null,
                                                 tint = MaterialTheme.colorScheme.primary,
                                                 modifier = Modifier.size(16.dp)
@@ -489,13 +474,14 @@ fun CosmicHomepageScreen(
                     }
                 }
 
-                // Saved Bookmarks Strip
+                // Bookmarks Strip (only shown once real bookmarks exist)
                 if (settings.showBookmarksOnHomepage && bookmarks.isNotEmpty()) {
                     item {
                         Text(
-                            text = "Pinned Bookmarks",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = Color.White
+                            text = "Bookmarks",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = Color.White.copy(alpha = 0.90f),
+                            fontWeight = FontWeight.SemiBold
                         )
                         Spacer(Modifier.height(8.dp))
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -511,9 +497,9 @@ fun CosmicHomepageScreen(
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         Icon(
-                                            Icons.Filled.Bookmark,
+                                            Icons.Outlined.BookmarkBorder,
                                             contentDescription = null,
-                                            tint = Color(0xFFFBBF24),
+                                            tint = MaterialTheme.colorScheme.primary,
                                             modifier = Modifier.size(16.dp)
                                         )
                                         Spacer(Modifier.width(6.dp))
@@ -530,7 +516,7 @@ fun CosmicHomepageScreen(
                     }
                 }
 
-                item { Spacer(Modifier.height(24.dp)) }
+                item { Spacer(Modifier.height(20.dp)) }
             }
         }
     }
@@ -564,27 +550,26 @@ fun CosmicHomepageScreen(
 }
 
 @Composable
-private fun CosmicQuickActionChip(
+private fun HomepageUtilityChip(
     icon: ImageVector,
     label: String,
     glassColor: Color,
-    accentTint: Color,
     testTag: String,
     onClick: () -> Unit
 ) {
     Surface(
         onClick = onClick,
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(14.dp),
         color = glassColor,
         border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
         modifier = Modifier.testTag(testTag)
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Icon(icon, contentDescription = label, tint = accentTint, modifier = Modifier.size(18.dp))
-            Spacer(Modifier.width(8.dp))
+            Icon(icon, contentDescription = label, tint = Color.White.copy(alpha = 0.88f), modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(7.dp))
             Text(label, style = MaterialTheme.typography.labelLarge, color = Color.White)
         }
     }
@@ -599,17 +584,17 @@ private fun ShortcutEditorDialog(
 ) {
     var title by remember { mutableStateOf(initial?.title ?: "") }
     var url by remember { mutableStateOf(initial?.url ?: "https://") }
-    var category by remember { mutableStateOf(initial?.category ?: "Astronomy") }
+    var category by remember { mutableStateOf(initial?.category ?: "Web") }
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(if (initial == null) "Add Homepage Shortcut" else "Edit Shortcut") },
+        title = { Text(if (initial == null) "Add shortcut" else "Edit shortcut") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 OutlinedTextField(
                     value = title,
                     onValueChange = { title = it },
-                    label = { Text("Title") },
+                    label = { Text("Name") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -620,22 +605,13 @@ private fun ShortcutEditorDialog(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
-                OutlinedTextField(
-                    value = category,
-                    onValueChange = { category = it },
-                    label = { Text("Category Label") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
             }
         },
         confirmButton = {
             Button(
                 onClick = { if (title.isNotBlank() && url.isNotBlank()) onSave(title, url, category) },
                 enabled = title.isNotBlank() && url.length > 4
-            ) {
-                Text("Save")
-            }
+            ) { Text("Save") }
         },
         dismissButton = {
             Row {
@@ -667,19 +643,21 @@ fun WallpaperStudioScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .background(MaterialTheme.colorScheme.background.copy(alpha = 0.52f))
+                .background(MaterialTheme.colorScheme.background.copy(alpha = 0.50f))
+                .statusBarsPadding()
+                .navigationBarsPadding()
         ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 14.dp),
+                    .padding(horizontal = 8.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 IconButton(onClick = onBack, modifier = Modifier.testTag("wallpaper_back_btn")) {
                     Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = Color.White)
                 }
                 Text(
-                    text = "Cosmic Wallpaper Studio",
+                    text = "Homepage Wallpaper",
                     style = MaterialTheme.typography.titleLarge,
                     color = Color.White,
                     modifier = Modifier.weight(1f)
@@ -690,10 +668,10 @@ fun WallpaperStudioScreen(
                             it.copy(
                                 wallpaperPreset = WallpaperPreset.HELIX_NEBULA,
                                 customWallpaperUri = null,
-                                wallpaperDimAlpha = 0.35f,
+                                wallpaperDimAlpha = 0.42f,
                                 wallpaperBlurDp = 0f,
-                                cardOpacity = 0.72f,
-                                animatedStarfield = true
+                                cardOpacity = 0.78f,
+                                animatedStarfield = false
                             )
                         }
                     },
@@ -701,7 +679,7 @@ fun WallpaperStudioScreen(
                 ) {
                     Icon(Icons.Outlined.Restore, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(4.dp))
-                    Text("Default", color = MaterialTheme.colorScheme.primary)
+                    Text("Reset", color = MaterialTheme.colorScheme.primary)
                 }
             }
 
@@ -713,27 +691,19 @@ fun WallpaperStudioScreen(
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
                 item {
-                    Text(
-                        "Astronomy Collection",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = Color.White
-                    )
-                    Spacer(Modifier.height(10.dp))
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         items(WallpaperPreset.entries.filter { it.drawableRes != null }) { preset ->
                             val selected = settings.wallpaperPreset == preset
                             Card(
-                                onClick = {
-                                    onUpdateSettings { it.copy(wallpaperPreset = preset) }
-                                },
-                                shape = RoundedCornerShape(18.dp),
+                                onClick = { onUpdateSettings { it.copy(wallpaperPreset = preset) } },
+                                shape = RoundedCornerShape(16.dp),
                                 border = BorderStroke(
                                     width = if (selected) 2.5.dp else 1.dp,
                                     color = if (selected) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.2f)
                                 ),
                                 modifier = Modifier
-                                    .width(142.dp)
-                                    .height(210.dp)
+                                    .width(136.dp)
+                                    .height(196.dp)
                                     .testTag("wallpaper_preset_${preset.id}")
                             ) {
                                 Box(modifier = Modifier.fillMaxSize()) {
@@ -750,16 +720,7 @@ fun WallpaperStudioScreen(
                                             .background(Color.Black.copy(alpha = 0.62f))
                                             .padding(10.dp)
                                     ) {
-                                        Column {
-                                            Text(preset.title, style = MaterialTheme.typography.labelLarge, color = Color.White)
-                                            Text(
-                                                preset.subtitle,
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = Color.White.copy(alpha = 0.72f),
-                                                maxLines = 2,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                        }
+                                        Text(preset.title, style = MaterialTheme.typography.labelLarge, color = Color.White)
                                     }
                                 }
                             }
@@ -773,46 +734,44 @@ fun WallpaperStudioScreen(
                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(50.dp)
+                            .height(48.dp)
                             .testTag("pick_custom_wallpaper_btn")
                     ) {
-                        Icon(Icons.Filled.Image, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                        Icon(Icons.Outlined.Image, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                         Spacer(Modifier.width(8.dp))
-                        Text("Upload Custom Wallpaper (Photo Picker)", color = Color.White)
+                        Text("Choose custom image", color = Color.White)
                     }
                 }
 
                 item {
                     Surface(
-                        shape = RoundedCornerShape(20.dp),
-                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.90f),
+                        shape = RoundedCornerShape(18.dp),
+                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Column(
-                            modifier = Modifier.padding(18.dp),
-                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                            modifier = Modifier.padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            Text("Atmosphere Controls", style = MaterialTheme.typography.titleMedium)
-
-                            Text("Background Dim Intensity (${(settings.wallpaperDimAlpha * 100).toInt()}%)", style = MaterialTheme.typography.bodyMedium)
+                            Text("Dim intensity (${(settings.wallpaperDimAlpha * 100).toInt()}%)", style = MaterialTheme.typography.bodyMedium)
                             Slider(
                                 value = settings.wallpaperDimAlpha,
                                 onValueChange = { v -> onUpdateSettings { it.copy(wallpaperDimAlpha = v) } },
                                 valueRange = 0.05f..0.80f
                             )
 
-                            Text("Wallpaper Blur (${settings.wallpaperBlurDp.toInt()} dp)", style = MaterialTheme.typography.bodyMedium)
+                            Text("Blur (${settings.wallpaperBlurDp.toInt()} dp)", style = MaterialTheme.typography.bodyMedium)
                             Slider(
                                 value = settings.wallpaperBlurDp,
                                 onValueChange = { v -> onUpdateSettings { it.copy(wallpaperBlurDp = v) } },
                                 valueRange = 0f..20f
                             )
 
-                            Text("Glass Card Opacity (${(settings.cardOpacity * 100).toInt()}%)", style = MaterialTheme.typography.bodyMedium)
+                            Text("Card opacity (${(settings.cardOpacity * 100).toInt()}%)", style = MaterialTheme.typography.bodyMedium)
                             Slider(
                                 value = settings.cardOpacity,
                                 onValueChange = { v -> onUpdateSettings { it.copy(cardOpacity = v) } },
-                                valueRange = 0.32f..0.92f
+                                valueRange = 0.40f..0.92f
                             )
 
                             Row(
@@ -821,9 +780,9 @@ fun WallpaperStudioScreen(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Column(modifier = Modifier.weight(1f)) {
-                                    Text("Subtle Animated Starfield", style = MaterialTheme.typography.titleSmall)
+                                    Text("Subtle starfield animation", style = MaterialTheme.typography.titleSmall)
                                     Text(
-                                        "Low-power twinkling stars over deep-space backdrops",
+                                        "Optional twinkling star overlay on homepage",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )

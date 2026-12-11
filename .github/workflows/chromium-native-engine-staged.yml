@@ -1,42 +1,49 @@
-name: Staged Native Chromium Desktop-Android Engine Build (Self-Hosted)
+name: Native Chromium Android Production Build & Release (Self-Hosted)
 
-# IMPORTANT INFRASTRUCTURE NOTE:
-# Standard GitHub-hosted runners (~14 GB free disk, 7-16 GB RAM) CANNOT compile
-# full upstream Chromium for Android (requires ~150 GB SSD, 32-64 GB RAM, 16+ CPU cores).
-# This staged workflow targets a self-hosted Linux x64 runner labeled:
-#   [self-hosted, linux, x64, chromium-builder]
-# It checks out pinned Chromium 135.0.7049.111 with `enable_desktop_android_extensions = true`
-# to build the full native extension runtime required for official Muse from Meta support.
+# Compiles upstream stable Chromium pinned in `chromium/pin.json` with
+# `enable_desktop_android_extensions = true` on a self-hosted Linux x64 runner
+# (>= 32 GB RAM, >= 150 GB free NVMe SSD, labeled: [self-hosted, linux, x64, chromium-builder]).
 
 on:
+  push:
+    tags:
+      - 'chromium-v*'
   workflow_dispatch:
     inputs:
-      chromium_version:
-        description: 'Pinned upstream Chromium release tag'
-        required: true
-        default: '135.0.7049.111'
       target_cpu:
         description: 'Android ABI architecture'
         required: true
         default: 'arm64'
 
+permissions:
+  contents: write
+
 jobs:
   build_native_chromium_android:
-    name: Compile Chromium Android (${{ inputs.chromium_version || '135.0.7049.111' }})
+    name: Build & Verify Native Chromium Android APK
     runs-on: [self-hosted, linux, x64, chromium-builder]
-    timeout-minutes: 360
+    timeout-minutes: 420
 
     env:
-      CHROMIUM_TAG: ${{ inputs.chromium_version || '135.0.7049.111' }}
       CHROMIUM_ROOT: /var/cache/helix-chromium
 
     steps:
       - name: Checkout Helix Browser Repository
         uses: actions/checkout@v5
 
+      - name: Load Pinned Chromium Revision from chromium/pin.json
+        id: pin
+        run: |
+          VERSION=$(python3 -c "import json; print(json.load(open('chromium/pin.json'))['chromium_version'])")
+          TAG=$(python3 -c "import json; print(json.load(open('chromium/pin.json'))['git_tag'])")
+          BRANCH=$(python3 -c "import json; print(json.load(open('chromium/pin.json'))['git_branch'])")
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "branch=$BRANCH" >> "$GITHUB_OUTPUT"
+          echo "Pinned Chromium: $VERSION ($TAG on $BRANCH)"
+
       - name: Verify Self-Hosted Runner Hardware Prerequisites
         run: |
-          echo "Checking CPU, RAM, and Disk space..."
           nproc
           free -h
           df -h /
@@ -46,7 +53,7 @@ jobs:
             exit 1
           fi
 
-      - name: Ensure depot_tools is Installed
+      - name: Ensure depot_tools is Available
         run: |
           mkdir -p "$CHROMIUM_ROOT"
           if [ ! -d "$CHROMIUM_ROOT/depot_tools" ]; then
@@ -54,15 +61,24 @@ jobs:
           fi
           echo "$CHROMIUM_ROOT/depot_tools" >> "$GITHUB_PATH"
 
-      - name: Sync Pinned Chromium Source Tree
+      - name: Sync & Verify Pinned Chromium Source Revision
+        id: sync
         run: |
           cd "$CHROMIUM_ROOT"
           if [ ! -d src ]; then
             fetch --nohooks android
           fi
           cd src
-          git fetch --tags origin "refs/tags/${CHROMIUM_TAG}:refs/tags/${CHROMIUM_TAG}"
-          git checkout -f "tags/${CHROMIUM_TAG}"
+          git fetch --tags origin "${{ steps.pin.outputs.tag }}:${{ steps.pin.outputs.tag }}"
+          git checkout -f "${{ steps.pin.outputs.tag }}"
+          ACTUAL_COMMIT=$(git rev-parse HEAD)
+          ACTUAL_VER=$(cat chrome/VERSION | awk -F= '{v[$1]=$2} END {print v["MAJOR"]"."v["MINOR"]"."v["BUILD"]"."v["PATCH"]}')
+          echo "commit=$ACTUAL_COMMIT" >> "$GITHUB_OUTPUT"
+          echo "actual_version=$ACTUAL_VER" >> "$GITHUB_OUTPUT"
+          if [ "$ACTUAL_VER" != "${{ steps.pin.outputs.version }}" ]; then
+            echo "::error::Checked-out Chromium VERSION ($ACTUAL_VER) does not match chromium/pin.json (${{ steps.pin.outputs.version }})"
+            exit 1
+          fi
           gclient sync --with_branch_heads --with_tags --reset -D
 
       - name: Configure Helix GN Arguments (enable_desktop_android_extensions = true)
@@ -72,22 +88,48 @@ jobs:
           cd "$CHROMIUM_ROOT/src"
           gn gen out/HelixArm64
 
-      - name: Compile ChromePublic APK with Desktop Android Extensions
+      - name: Compile Native Chromium Android APK
         run: |
           cd "$CHROMIUM_ROOT/src"
           autoninja -C out/HelixArm64 chrome_public_apk
 
-      - name: Package & Checksum Native Chromium Extension APK
+      - name: Verify Packaged Native Chromium Binaries & Checksums
         run: |
+          APK_SRC="$CHROMIUM_ROOT/src/out/HelixArm64/apks/ChromePublic.apk"
+          if [ ! -f "$APK_SRC" ]; then
+            echo "::error::Compiled native Chromium APK missing at $APK_SRC"
+            exit 1
+          fi
+          if ! unzip -l "$APK_SRC" | grep -Eq "lib/.*/lib(chrome|monochrome).*\.so"; then
+            echo "::error::Packaged APK does not contain native Chromium shared libraries"
+            exit 1
+          fi
           mkdir -p "${GITHUB_WORKSPACE}/dist-chromium"
-          cp "$CHROMIUM_ROOT/src/out/HelixArm64/apks/ChromePublic.apk" \
-             "${GITHUB_WORKSPACE}/dist-chromium/helix-native-chromium-${CHROMIUM_TAG}-arm64.apk"
+          OUT_APK="${GITHUB_WORKSPACE}/dist-chromium/helix-native-chromium-${{ steps.pin.outputs.version }}-arm64.apk"
+          cp "$APK_SRC" "$OUT_APK"
           cd "${GITHUB_WORKSPACE}/dist-chromium"
           sha256sum *.apk > SHA256SUMS.txt
+          cat SHA256SUMS.txt
 
-      - name: Upload Native Chromium Engine Artifact
+      - name: Upload Verified Native Chromium APK Artifact
         uses: actions/upload-artifact@v6
         with:
-          name: helix-native-chromium-${{ inputs.chromium_version || '135.0.7049.111' }}
+          name: helix-native-chromium-${{ steps.pin.outputs.version }}
           path: dist-chromium/*
-          retention-days: 14
+          retention-days: 30
+
+      - name: Publish Verified Native Chromium GitHub Release
+        if: startsWith(github.ref, 'refs/tags/chromium-v')
+        uses: softprops/action-gh-release@v3
+        with:
+          name: "Helix Browser Native Chromium ${{ steps.pin.outputs.version }}"
+          generate_release_notes: true
+          body: |
+            ## Helix Browser — Verified Native Chromium Release
+            - **Chromium Version**: `${{ steps.pin.outputs.version }}`
+            - **Branch**: `${{ steps.pin.outputs.branch }}`
+            - **Exact Source Commit**: `${{ steps.sync.outputs.commit }}`
+            - **Extension Runtime**: Compiled with `enable_desktop_android_extensions = true`
+          files: |
+            dist-chromium/*.apk
+            dist-chromium/SHA256SUMS.txt

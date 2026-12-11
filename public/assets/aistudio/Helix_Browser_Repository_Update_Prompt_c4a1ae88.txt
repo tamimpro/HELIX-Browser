@@ -1,0 +1,431 @@
+# HELIX BROWSER — EXISTING REPOSITORY CORRECTION & POLISH PROMPT
+
+Repository: https://github.com/ejaaskhan/HELIX-Browser
+
+Act as a senior Android browser engineer, Chromium build engineer, Chrome-extension specialist, Kotlin/Jetpack Compose developer, and product-level UI/UX designer.
+
+You are modifying an EXISTING project. Do not create a new demo project, do not replace the repository with a mock implementation, and do not merely write a development plan. First inspect the entire current codebase, identify what is already implemented, then make the necessary code, build-system, workflow, and UI changes directly in the existing project.
+
+The goal is to turn the current Helix Browser project into a genuinely Chromium-powered Android browser with real desktop Chrome extension support and a polished, production-quality interface.
+
+==================================================
+1. CRITICAL: USE A REAL, CURRENT, STABLE CHROMIUM ENGINE
+==================================================
+
+The current repository documentation describes a two-tier setup:
+- The normal Android APK uses Android System WebView.
+- A separate native Chromium build is staged independently.
+- The documented native Chromium pin is 135.0.7049.111.
+
+This is not acceptable as the final architecture.
+
+Make the actual Chromium-based engine the default engine used by the installable Helix Browser APK and by the GitHub release APK. Do not leave Android System WebView as the normal/default browser engine while describing a separate native Chromium build as support.
+
+### Version requirements
+
+Use the latest generally released STABLE upstream Chromium source revision available when the build is prepared.
+
+Do not use:
+- An old hard-coded Chromium version without checking it.
+- Chromium Dev, Canary, or Beta as the production engine.
+- A merely updated user-agent string.
+- A version number shown in the UI that does not match the actual compiled engine.
+- Android System WebView disguised as a standalone Chromium browser.
+
+As of 12 December 2026, Chrome 159.0.8154.58 is the latest generally released Android Stable version identified in Google's release announcements. Chrome 160.0.8195.35 was announced as an early Stable rollout, not a general stable release. Verify the current official release information again when implementing, because the latest stable revision may have changed.
+
+Important: Chrome-branded version numbers and upstream Chromium source revisions are related but are not automatically interchangeable. Identify the correct upstream Chromium commit/tag corresponding to the current stable release. Record the exact commit hash, source version, branch, and date in the repository.
+
+### Required implementation
+
+1. Replace the default WebView browser engine with a genuine native Chromium Android engine.
+2. Integrate the native engine into the actual application runtime.
+3. Ensure all normal browsing tabs use that Chromium engine.
+4. Ensure the engine used in the APK release is the same engine that was tested.
+5. Pin the exact Chromium source commit for reproducible builds.
+6. Add a maintainable process for checking upstream stable updates and security fixes.
+7. Update the pinned version and build configuration when a newer stable Chromium release is approved.
+8. Document the native build requirements, toolchain, patches, GN arguments, and reproducible build steps.
+9. Avoid silently falling back to Android System WebView when the native engine is missing or fails to load.
+10. If the native engine cannot be built or integrated in this environment, report the exact blocker honestly. Do not claim that the application uses current Chromium until the installed APK demonstrably does.
+
+### Version verification
+
+Add a browser information/about page that reports the real runtime values:
+- Chromium version.
+- Chromium source revision/commit.
+- Blink version, where available.
+- V8 version, where available.
+- Engine type.
+- Build date/channel.
+
+The information must come from the actual native engine, not hard-coded labels.
+
+Add a build/CI verification step that fails if:
+- The production APK is still using Android System WebView as its main browser engine.
+- The native Chromium artifact is missing.
+- The compiled Chromium revision does not match the repository's pinned revision.
+- The reported version is inconsistent with the packaged engine.
+
+==================================================
+2. REAL DESKTOP CHROME EXTENSION SUPPORT
+==================================================
+
+This is a defining feature of Helix Browser.
+
+Users must be able to install and use desktop Chrome extensions from the official Chrome Web Store wherever the extension's APIs and Android UI requirements permit.
+
+Official store:
+https://chromewebstore.google.com/
+
+Do not implement a fake extension manager that only extracts CRX/ZIP files or injects scripts into the normal webpage.
+
+### Installation from Chrome Web Store
+
+Implement a real installation workflow:
+- Allow users to browse or open Chrome Web Store extension pages.
+- Provide an Add to Helix / Install control for supported extensions.
+- Download and validate the actual extension package through a legitimate, secure installation process.
+- Verify CRX3 signatures and package integrity where applicable.
+- Inspect the manifest and requested permissions before installation.
+- Show a clear permission confirmation screen.
+- Install the extension into the native Chromium extension system.
+- Preserve extension IDs and extension origins correctly.
+- Support extension update checks and secure updates.
+- Show useful installation errors instead of silently failing.
+
+Do not bypass Chrome Web Store security, package-signature checks, or extension permission boundaries.
+
+### Extension runtime
+
+Prioritize genuine support for:
+- Manifest V3.
+- Extension background service workers.
+- `chrome-extension://` origins.
+- Content scripts in isolated worlds.
+- `chrome.runtime`.
+- `chrome.storage`.
+- `chrome.tabs`.
+- `chrome.scripting`.
+- `chrome.action`.
+- `chrome.contextMenus`.
+- `chrome.alarms`.
+- `chrome.commands`.
+- `chrome.tabGroups`.
+- `chrome.sidePanel`.
+- `declarativeNetRequest`, where supported.
+- Host permissions and optional permissions.
+- Extension messaging and lifecycle management.
+
+Also support Manifest V2 only where the selected Chromium version still supports it and security policy permits it. Do not promise obsolete API compatibility.
+
+Desktop extensions may use APIs or layouts that are unavailable or unsuitable on Android. Maintain a real compatibility matrix and show clear explanations for unsupported APIs or extensions. Never label an extension fully compatible merely because it installed.
+
+### Extension manager
+
+Create a fully functional extension manager:
+- Installed extension list.
+- Enable/disable.
+- Uninstall.
+- Details and version.
+- Permissions and site access.
+- Extension options/settings page.
+- Update status and update action.
+- Open extension interface.
+- Toolbar visibility and ordering.
+- Extension-specific error details.
+- Chrome Web Store discovery/install entry point.
+
+### Mobile extension interface
+
+Desktop extensions may expect a desktop popup, side panel, or toolbar action. Provide a thoughtful mobile adaptation without changing the extension's underlying logic.
+
+Support:
+- Opening an extension from the browser toolbar or extension menu.
+- A native expandable side/bottom panel.
+- Minimized floating bubble or compact overlay.
+- Restore, expand, collapse, and close actions.
+- Smooth transitions.
+- State preservation while switching tabs.
+- Correct extension origin, permissions, storage, and service-worker lifecycle.
+
+Do not replace an extension's real page with a fake Helix demonstration screen.
+
+### Muse from Meta
+
+Continue treating the official Muse from Meta extension as a priority real-world test:
+
+https://chromewebstore.google.com/detail/muse-from-meta/jnakhhjmpmoohbjgfccbccfoifnmbdjd
+
+Test actual installation, authentication, side-panel opening, webpage access, authorized page interaction, tab handling, session persistence, minimization, and restoration.
+
+The official Muse extension must be tested from the Web Store or its legitimate package source. Do not use a mock extension or a locally written imitation.
+
+If Muse fails, identify the missing Chromium API or platform limitation precisely. Do not claim Muse compatibility until the real acceptance test passes.
+
+==================================================
+3. PROFESSIONAL SETTINGS MENU — CHROME / BRAVE QUALITY
+==================================================
+
+Redesign the Settings experience to feel like a polished mainstream browser such as Chrome or Brave.
+
+Use those browsers as usability references, but do not copy their logos, branding, or proprietary assets.
+
+The settings interface should be clean, organized, premium, and easy to navigate.
+
+### Settings home
+
+Create a clear settings landing page with:
+- A simple Settings title.
+- Search settings field.
+- Logical category groups.
+- Consistent icons.
+- Clear section titles and short descriptions.
+- Clean dividers and carefully spaced rows.
+- Right-side values, switches, or navigation chevrons where appropriate.
+- Proper visual hierarchy.
+- Responsive layouts for different Android screen sizes.
+
+Suggested categories:
+1. You and Helix / Account (only if real account functionality exists).
+2. Search engine.
+3. Homepage and appearance.
+4. Toolbar and navigation.
+5. Tabs.
+6. Extensions.
+7. Privacy and security.
+8. Site settings and permissions.
+9. Downloads.
+10. Passwords and autofill.
+11. Performance.
+12. Accessibility.
+13. Advanced settings.
+14. About Helix.
+
+Each category should open a well-designed subpage. Do not put every setting into one long cluttered screen.
+
+### Settings behaviour
+
+- Every switch and control must change a real setting.
+- Persist settings across app restarts.
+- Provide sensible defaults.
+- Explain important privacy/security settings briefly.
+- Add confirmation for destructive actions.
+- Support settings search.
+- Use consistent controls and spacing.
+- Ensure light, dark, and AMOLED themes all look correct.
+
+Do not add fake settings that do nothing.
+
+==================================================
+4. PROFESSIONAL BROWSER HEADER AND TOOLBAR
+==================================================
+
+Remove unnecessary logos, duplicate branding, decorative badges, and redundant icons from the browser header.
+
+The normal browsing screen should look like a professional browser, not a promotional landing page.
+
+Requirements:
+- Use a clean, compact address bar.
+- Keep only essential browser actions visible.
+- Use a consistent icon family and matching icon sizes.
+- Avoid duplicate Helix logos or repeated browser names.
+- Do not place a large logo in the browsing header.
+- Keep the Helix identity in the app icon, onboarding (if needed), and About page—not everywhere.
+- Use a balanced toolbar with appropriate spacing.
+- Ensure the webpage receives maximum useful screen space.
+- Make controls easy to reach on a phone.
+- Keep extension actions accessible without overcrowding the header.
+
+Remove any AI Studio branding, template branding, debug badges, or unrelated logos from the production UI.
+
+==================================================
+5. REMOVE ALL DEMO, PLACEHOLDER, AND FAKE CONTENT
+==================================================
+
+Perform a complete repository-wide cleanup.
+
+Remove:
+- Demo text.
+- Sample browser tabs.
+- Fake browsing history.
+- Sample bookmarks.
+- Fake downloads.
+- Demo extensions.
+- Placeholder account/profile information.
+- Fake usage statistics.
+- Hard-coded demonstration cards.
+- Unnecessary explanatory text in the actual browser interface.
+- AI Studio template content.
+- Unused buttons.
+- Non-functional menu items.
+- Debug labels and developer-only banners from release builds.
+- Mock extension compatibility indicators.
+- Fake loading/progress states that do not represent real operations.
+
+Do not replace one kind of fake content with another.
+
+For genuinely empty sections, show a minimal and polished empty state with a useful action, such as "No bookmarks yet" with an Add Bookmark action.
+
+Keep test fixtures only in test code. Do not seed demo data into production installs.
+
+Every visible control must perform its stated action. If a feature is not implemented, do not disguise it as working.
+
+==================================================
+6. SMOOTHNESS, ANIMATION, AND PERFORMANCE
+==================================================
+
+Make the whole application feel fluid, responsive, and premium.
+
+Improve:
+- App launch.
+- Homepage transitions.
+- Tab switching.
+- Toolbar interactions.
+- Settings navigation.
+- Menus and bottom sheets.
+- Extension panel opening and closing.
+- Minimize/restore animation.
+- Download progress.
+- Theme changes.
+- Scroll interactions.
+
+Animation guidance:
+- Use natural easing and spring motion where appropriate.
+- Keep most interface transitions quick and purposeful.
+- Avoid excessive bouncing or distracting effects.
+- Use hardware-accelerated rendering.
+- Avoid blocking the main/UI thread.
+- Avoid unnecessary recomposition and layout work.
+- Avoid repeatedly recreating Chromium tabs or extension WebContents.
+- Preserve page and extension state wherever possible.
+- Respect Android reduced-motion preferences.
+- Ensure animations remain smooth on mid-range Android devices.
+
+Performance must not be sacrificed for decoration. Avoid heavy blur, excessive particles, or continuously animated effects on screens where they offer no real value.
+
+==================================================
+7. VISUAL DESIGN SYSTEM
+==================================================
+
+Keep Helix's astronomy-inspired identity, but make the browser interface more restrained and professional.
+
+Use:
+- A consistent typography scale.
+- Clear spacing rules.
+- Consistent corner radii.
+- A coherent icon system.
+- Subtle surface elevation.
+- Carefully controlled gradients.
+- Refined light and dark surfaces.
+- Accessible colour contrast.
+- Professional empty states.
+- Consistent touch targets.
+
+Support:
+- Light mode.
+- Dark mode.
+- AMOLED true black.
+- System theme.
+- Existing accent palettes.
+
+Do not make every screen look like a wallpaper showcase. The homepage can be atmospheric; the actual browser, settings, and extension manager should prioritize clarity and usability.
+
+==================================================
+8. REPOSITORY, BUILD, AND RELEASE WORKFLOW
+==================================================
+
+Update the current project rather than producing disconnected source files or documentation that is not used by the build.
+
+Review and update:
+- Gradle configuration.
+- Native Chromium integration.
+- Chromium GN arguments.
+- Build scripts.
+- Android app source.
+- Extension runtime.
+- Settings UI.
+- GitHub Actions.
+- README.
+- Architecture documentation.
+- Muse compatibility documentation.
+
+The production APK workflow must package the actual native Chromium engine and extension runtime.
+
+If Chromium requires a separate self-hosted build runner:
+- Keep the staged native build workflow.
+- Pin all source revisions.
+- Make build artifacts reproducible.
+- Transfer the correct native binaries into the Android APK build.
+- Fail the release workflow if the expected native engine artifact is missing.
+- Publish the final APK only after engine verification and tests pass.
+
+Do not publish a WebView-only APK under the label of a fully Chromium-powered Helix release.
+
+==================================================
+9. REQUIRED TESTS AND ACCEPTANCE CRITERIA
+==================================================
+
+Do not finish after modifying the UI. Build and test the project.
+
+### Chromium
+- Confirm the installed APK uses the native Chromium engine.
+- Confirm its actual version and source revision.
+- Confirm the engine is the latest approved stable revision.
+- Confirm normal websites render correctly.
+- Confirm JavaScript, media, downloads, and modern web features work.
+
+### Extensions
+- Install a real desktop extension from the Chrome Web Store.
+- Confirm its service worker starts.
+- Confirm content scripts execute in the correct isolated world.
+- Confirm extension storage persists.
+- Confirm tabs and scripting APIs work where supported.
+- Confirm permissions are enforced.
+- Test the extension panel.
+- Test minimize and restore.
+- Test actual Muse from Meta compatibility.
+
+### Interface
+- Test the settings menu and every visible setting.
+- Confirm no demo data appears in a fresh production install.
+- Confirm the main header has no redundant logos.
+- Test all navigation and toolbar controls.
+- Test light, dark, and AMOLED modes.
+- Test screen sizes and Android back navigation.
+
+### Performance
+- Test multiple open tabs.
+- Test tab switching.
+- Test heavy websites and video playback.
+- Test extension panel animations.
+- Check crashes, ANRs, memory usage, and battery impact.
+
+### Final delivery
+Provide:
+- A working APK.
+- A successful build result.
+- The actual Chromium version and commit.
+- A list of tested extensions.
+- Muse test results.
+- A list of remaining limitations.
+- Updated repository documentation.
+
+==================================================
+10. FINAL INSTRUCTION
+==================================================
+
+Work directly on the existing Helix Browser repository.
+
+First inspect the current implementation, then fix the architecture and code. Do not simply update README claims, change the user-agent, add decorative settings screens, or generate screenshots that imply features are working.
+
+Priority order:
+1. Latest stable native Chromium as the real default engine.
+2. Genuine desktop Chrome Web Store extension installation and execution.
+3. Real Muse compatibility testing.
+4. Professional Chrome/Brave-quality settings and clean browser toolbar.
+5. Remove all demo and placeholder content.
+6. Smooth, efficient animations and performance.
+7. Reliable APK and GitHub Release builds.
+
+Be technically honest. A feature is complete only when it works in the built APK and has been tested. Never report success based only on code generation or a successful UI preview.

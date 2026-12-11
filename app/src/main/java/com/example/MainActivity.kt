@@ -7,6 +7,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
+import android.provider.Settings as AndroidSettings
 import android.speech.RecognizerIntent
 import android.view.View
 import android.view.ViewGroup
@@ -21,11 +22,15 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.material3.AlertDialog
@@ -124,6 +129,16 @@ private fun HelixBrowserRoot(viewModel: BrowserViewModel) {
     val pendingPermission by viewModel.pendingPermission.collectAsStateWithLifecycle()
     val toastMessage by viewModel.toastMessage.collectAsStateWithLifecycle()
 
+    val systemReducedMotion = remember(context) {
+        runCatching {
+            AndroidSettings.Global.getFloat(context.contentResolver, AndroidSettings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f
+        }.getOrDefault(false)
+    }
+    val effectiveAnimations = settings.animationsEnabled && !systemReducedMotion
+    val effectiveSettings = remember(settings, effectiveAnimations) {
+        settings.copy(animationsEnabled = effectiveAnimations)
+    }
+
     val activeTab = remember(tabs, activeTabId) {
         tabs.firstOrNull { it.id == activeTabId } ?: tabs.first()
     }
@@ -150,7 +165,6 @@ private fun HelixBrowserRoot(viewModel: BrowserViewModel) {
         }
     }
 
-    // Zero-permission Android Photo Picker for custom homepage wallpaper
     val wallpaperPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri ->
@@ -164,18 +178,16 @@ private fun HelixBrowserRoot(viewModel: BrowserViewModel) {
                     customWallpaperUri = uri.toString()
                 )
             }
-            viewModel.showToast("Custom cosmic wallpaper applied")
+            viewModel.showToast("Wallpaper updated")
         }
     }
 
-    // SAF package picker for .crx / .zip Chrome extension installation
     val extensionPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) viewModel.installExtensionPackage(uri)
     }
 
-    // SAF JSON export/import for bookmarks & settings
     val exportBookmarksLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/json")
     ) { uri ->
@@ -225,7 +237,6 @@ private fun HelixBrowserRoot(viewModel: BrowserViewModel) {
         }
     }
 
-    // Voice search launcher
     val voiceSearchLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult()
     ) { result ->
@@ -235,12 +246,10 @@ private fun HelixBrowserRoot(viewModel: BrowserViewModel) {
         }
     }
 
-    // Runtime permission launcher for WebRTC Camera/Mic/Location
     val runtimePermLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions()
     ) { grants ->
-        val allGranted = grants.values.all { it }
-        viewModel.resolveWebPermission(allGranted)
+        viewModel.resolveWebPermission(grants.values.all { it })
     }
 
     val triggerVoiceSearch = {
@@ -257,7 +266,7 @@ private fun HelixBrowserRoot(viewModel: BrowserViewModel) {
         if (!activeTab.isHomepage) {
             val cb = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
             cb.setPrimaryClip(ClipData.newPlainText("URL", activeTab.url))
-            viewModel.showToast("URL copied to clipboard")
+            viewModel.showToast("Link copied")
         }
     }
 
@@ -267,11 +276,10 @@ private fun HelixBrowserRoot(viewModel: BrowserViewModel) {
                 type = "text/plain"
                 putExtra(Intent.EXTRA_TEXT, url)
             }
-            context.startActivity(Intent.createChooser(sendIntent, "Share via Helix Browser"))
+            context.startActivity(Intent.createChooser(sendIntent, "Share link"))
         }
     }
 
-    // Back gesture handling inside active webview
     BackHandler(enabled = fullscreenView != null || (!activeTab.isHomepage && overlayScreen == OverlayScreen.NONE)) {
         if (fullscreenView != null) {
             fullscreenCallback?.onCustomViewHidden()
@@ -283,9 +291,9 @@ private fun HelixBrowserRoot(viewModel: BrowserViewModel) {
     }
 
     HelixBrowserTheme(
-        themeMode = settings.themeMode,
-        amoledBlack = settings.amoledBlack,
-        accentPalette = settings.accentPalette,
+        themeMode = effectiveSettings.themeMode,
+        amoledBlack = effectiveSettings.amoledBlack,
+        accentPalette = effectiveSettings.accentPalette,
         isPrivateMode = activeTab.isPrivate
     ) {
         if (fullscreenView != null) {
@@ -303,7 +311,7 @@ private fun HelixBrowserRoot(viewModel: BrowserViewModel) {
             return@HelixBrowserTheme
         }
 
-        val isBottomBar = settings.toolbarPosition == ToolbarPosition.BOTTOM
+        val isBottomBar = effectiveSettings.toolbarPosition == ToolbarPosition.BOTTOM
 
         Scaffold(
             snackbarHost = { SnackbarHost(snackbarHostState) },
@@ -313,7 +321,7 @@ private fun HelixBrowserRoot(viewModel: BrowserViewModel) {
                         HelixBrowserBar(
                             activeTab = activeTab,
                             tabCount = tabs.size,
-                            adBlockEnabled = settings.adBlockEnabled,
+                            adBlockEnabled = effectiveSettings.adBlockEnabled,
                             isBottomBar = false,
                             historySuggestions = history,
                             bookmarkSuggestions = bookmarks,
@@ -350,7 +358,7 @@ private fun HelixBrowserRoot(viewModel: BrowserViewModel) {
                     HelixBrowserBar(
                         activeTab = activeTab,
                         tabCount = tabs.size,
-                        adBlockEnabled = settings.adBlockEnabled,
+                        adBlockEnabled = effectiveSettings.adBlockEnabled,
                         isBottomBar = true,
                         historySuggestions = history,
                         bookmarkSuggestions = bookmarks,
@@ -378,16 +386,14 @@ private fun HelixBrowserRoot(viewModel: BrowserViewModel) {
                     .fillMaxSize()
                     .padding(innerPadding)
             ) {
-                // Primary Browsing Viewport: Either Cosmic Homepage or Active Tab WebView
                 if (activeTab.isHomepage) {
                     CosmicHomepageScreen(
-                        settings = settings,
+                        settings = effectiveSettings,
                         isPrivateMode = activeTab.isPrivate,
                         shortcuts = shortcuts,
                         recentHistory = history,
                         frequentSites = frequentSites,
                         bookmarks = bookmarks,
-                        shieldStats = shieldStats,
                         onNavigateUrl = { viewModel.navigateActiveTab(it) },
                         onVoiceSearch = { triggerVoiceSearch() },
                         onOpenOverlay = { viewModel.setOverlay(it) },
@@ -426,119 +432,126 @@ private fun HelixBrowserRoot(viewModel: BrowserViewModel) {
                     )
                 }
 
-                // Persistent Mobile Extension Side Panel Overlay (works alongside active webpage & tabs)
                 if (overlayScreen == OverlayScreen.NONE) {
                     ExtensionSidePanelOverlay(
                         panelState = sidePanelState,
-                        activePageTitle = activeTab.title,
-                        activePageUrl = activeTab.url,
+                        animationsEnabled = effectiveAnimations,
+                        floatingBubbleEnabled = effectiveSettings.floatingExtensionButtonEnabled,
                         installedExtensions = extensions,
                         extensionBridge = viewModel.extensionBridge,
                         onSetMode = { viewModel.setSidePanelMode(it) },
-                        onOpenExtensionManager = { viewModel.setOverlay(OverlayScreen.EXTENSIONS) },
-                        onOpenMuseWebStore = { viewModel.navigateActiveTab(ExtensionRecord.MUSE_WEBSTORE_URL) }
+                        onOpenExtensionManager = { viewModel.setOverlay(OverlayScreen.EXTENSIONS) }
                     )
                 }
 
-                // Reader Mode Overlay
                 readerArticle?.let { article ->
                     ReaderModeOverlay(
                         article = article,
                         onClose = { viewModel.closeReaderMode() }
                     )
                 }
+            }
+        }
 
-                // Full-screen Overlays (Tabs, Bookmarks, History, Downloads, Extensions, Shield, Settings, Wallpaper)
-                when (overlayScreen) {
-                    OverlayScreen.NONE -> Unit
-                    OverlayScreen.TABS -> TabSwitcherScreen(
-                        tabs = tabs,
-                        activeTabId = activeTab.id,
-                        tabGroups = tabGroups,
-                        recentlyClosed = recentlyClosed,
-                        onSelectTab = { viewModel.selectTab(it) },
-                        onCloseTab = { viewModel.closeTab(it) },
-                        onDuplicateTab = { viewModel.duplicateTab(it) },
-                        onTogglePinTab = { viewModel.togglePinTab(it) },
-                        onCloseOtherTabs = { viewModel.closeOtherTabs(it) },
-                        onCreateNewTab = { isPriv -> viewModel.createNewTab(isPrivate = isPriv) },
-                        onReopenLastClosed = { viewModel.reopenLastClosedTab() },
-                        onCreateTabGroup = { name, color, tabId -> viewModel.createTabGroup(name, color, tabId) },
-                        onAssignTabToGroup = { tabId, grpId -> viewModel.assignTabToGroup(tabId, grpId) },
+        // Full-screen Overlay Navigation with smooth fade transitions respecting reduced motion
+        val animDuration = if (effectiveAnimations) 160 else 0
+        AnimatedContent(
+            targetState = overlayScreen,
+            transitionSpec = { fadeIn(tween(animDuration)) togetherWith fadeOut(tween(animDuration)) },
+            label = "overlay_screens"
+        ) { target ->
+            when (target) {
+                OverlayScreen.NONE -> Unit
+                OverlayScreen.TABS -> TabSwitcherScreen(
+                    tabs = tabs,
+                    activeTabId = activeTab.id,
+                    tabGroups = tabGroups,
+                    recentlyClosed = recentlyClosed,
+                    onSelectTab = { viewModel.selectTab(it) },
+                    onCloseTab = { viewModel.closeTab(it) },
+                    onDuplicateTab = { viewModel.duplicateTab(it) },
+                    onTogglePinTab = { viewModel.togglePinTab(it) },
+                    onCloseOtherTabs = { viewModel.closeOtherTabs(it) },
+                    onCreateNewTab = { isPriv -> viewModel.createNewTab(isPrivate = isPriv) },
+                    onReopenLastClosed = { viewModel.reopenLastClosedTab() },
+                    onCreateTabGroup = { name, color, tabId -> viewModel.createTabGroup(name, color, tabId) },
+                    onAssignTabToGroup = { tabId, grpId -> viewModel.assignTabToGroup(tabId, grpId) },
+                    onBack = { viewModel.setOverlay(OverlayScreen.NONE) }
+                )
+                OverlayScreen.BOOKMARKS -> BookmarksScreen(
+                    bookmarks = bookmarks,
+                    onOpenUrl = { viewModel.navigateActiveTab(it) },
+                    onAddBookmark = { t, u, f -> viewModel.addBookmark(t, u, f) },
+                    onDeleteBookmark = { viewModel.deleteBookmark(it) },
+                    onExportBookmarks = { exportBookmarksLauncher.launch("helix_bookmarks.json") },
+                    onImportBookmarks = { importBookmarksLauncher.launch(arrayOf("application/json", "*/*")) },
+                    onBack = { viewModel.setOverlay(OverlayScreen.NONE) }
+                )
+                OverlayScreen.HISTORY -> HistoryScreen(
+                    history = history,
+                    onOpenUrl = { viewModel.navigateActiveTab(it) },
+                    onDeleteItem = { viewModel.deleteHistoryItem(it) },
+                    onClearAll = { viewModel.clearHistory() },
+                    onBack = { viewModel.setOverlay(OverlayScreen.NONE) }
+                )
+                OverlayScreen.DOWNLOADS -> DownloadsScreen(
+                    downloads = downloads,
+                    onOpenDownloadsFolder = {
+                        runCatching { context.startActivity(Intent(DownloadManager.ACTION_VIEW_DOWNLOADS)) }
+                    },
+                    onShareUrl = shareUrl,
+                    onDeleteItem = { viewModel.deleteDownloadRecord(it) },
+                    onClearAll = { viewModel.clearDownloads() },
+                    onBack = { viewModel.setOverlay(OverlayScreen.NONE) }
+                )
+                OverlayScreen.EXTENSIONS -> ExtensionManagerScreen(
+                    extensions = extensions,
+                    onInstallCrxOrZip = { extensionPicker.launch(arrayOf("*/*")) },
+                    onOpenChromeWebStore = { viewModel.navigateActiveTab(ExtensionRecord.CHROME_WEBSTORE_URL) },
+                    onToggleEnabled = { id, en -> viewModel.setExtensionEnabled(id, en) },
+                    onToggleAllSites = { id, all -> viewModel.setExtensionAllSites(id, all) },
+                    onOpenInSidePanel = { viewModel.openExtensionSidePanel(it) },
+                    onUninstall = { viewModel.uninstallExtension(it) },
+                    onBack = { viewModel.setOverlay(OverlayScreen.NONE) }
+                )
+                OverlayScreen.PRIVACY_SHIELD -> {
+                    val activeHost = runCatching { android.net.Uri.parse(activeTab.url).host.orEmpty() }.getOrDefault("")
+                    PrivacyShieldScreen(
+                        activeUrl = activeTab.url,
+                        isCurrentSiteAllowlisted = viewModel.adBlockEngine.isHostAllowlisted(activeHost),
+                        settings = effectiveSettings,
+                        stats = shieldStats,
+                        customRules = adBlockRules,
+                        onUpdateSettings = { viewModel.updateSettings(it) },
+                        onToggleCurrentSiteAllowlist = { viewModel.toggleAllowlistForHost(it) },
+                        onAddRule = { pat, allow -> viewModel.addAdBlockRule(pat, allow) },
+                        onDeleteRule = { viewModel.deleteAdBlockRule(it) },
+                        onClearBrowsingData = { h, c, ca, s -> viewModel.clearBrowsingData(h, c, ca, s) },
                         onBack = { viewModel.setOverlay(OverlayScreen.NONE) }
                     )
-                    OverlayScreen.BOOKMARKS -> BookmarksScreen(
-                        bookmarks = bookmarks,
-                        onOpenUrl = { viewModel.navigateActiveTab(it) },
-                        onAddBookmark = { t, u, f -> viewModel.addBookmark(t, u, f) },
-                        onDeleteBookmark = { viewModel.deleteBookmark(it) },
-                        onExportBookmarks = { exportBookmarksLauncher.launch("helix_bookmarks.json") },
-                        onImportBookmarks = { importBookmarksLauncher.launch(arrayOf("application/json", "*/*")) },
-                        onBack = { viewModel.setOverlay(OverlayScreen.NONE) }
-                    )
-                    OverlayScreen.HISTORY -> HistoryScreen(
-                        history = history,
-                        onOpenUrl = { viewModel.navigateActiveTab(it) },
-                        onDeleteItem = { viewModel.deleteHistoryItem(it) },
-                        onClearAll = { viewModel.clearHistory() },
-                        onBack = { viewModel.setOverlay(OverlayScreen.NONE) }
-                    )
-                    OverlayScreen.DOWNLOADS -> DownloadsScreen(
-                        downloads = downloads,
-                        onOpenDownloadsFolder = {
-                            runCatching { context.startActivity(Intent(DownloadManager.ACTION_VIEW_DOWNLOADS)) }
-                        },
-                        onShareUrl = shareUrl,
-                        onDeleteItem = { viewModel.deleteDownloadRecord(it) },
-                        onClearAll = { viewModel.clearDownloads() },
-                        onBack = { viewModel.setOverlay(OverlayScreen.NONE) }
-                    )
-                    OverlayScreen.EXTENSIONS -> ExtensionManagerScreen(
-                        extensions = extensions,
-                        onInstallCrxOrZip = { extensionPicker.launch(arrayOf("*/*")) },
-                        onOpenChromeWebStore = { viewModel.navigateActiveTab(ExtensionRecord.CHROME_WEBSTORE_URL) },
-                        onOpenMuseListing = { viewModel.navigateActiveTab(ExtensionRecord.MUSE_WEBSTORE_URL) },
-                        onToggleEnabled = { id, en -> viewModel.setExtensionEnabled(id, en) },
-                        onToggleAllSites = { id, all -> viewModel.setExtensionAllSites(id, all) },
-                        onOpenInSidePanel = { viewModel.openExtensionSidePanel(it) },
-                        onUninstall = { viewModel.uninstallExtension(it) },
-                        onBack = { viewModel.setOverlay(OverlayScreen.NONE) }
-                    )
-                    OverlayScreen.PRIVACY_SHIELD -> {
-                        val activeHost = runCatching { android.net.Uri.parse(activeTab.url).host.orEmpty() }.getOrDefault("")
-                        PrivacyShieldScreen(
-                            activeUrl = activeTab.url,
-                            isCurrentSiteAllowlisted = viewModel.adBlockEngine.isHostAllowlisted(activeHost),
-                            settings = settings,
-                            stats = shieldStats,
-                            customRules = adBlockRules,
-                            onUpdateSettings = { viewModel.updateSettings(it) },
-                            onToggleCurrentSiteAllowlist = { viewModel.toggleAllowlistForHost(it) },
-                            onAddRule = { pat, allow -> viewModel.addAdBlockRule(pat, allow) },
-                            onDeleteRule = { viewModel.deleteAdBlockRule(it) },
-                            onClearBrowsingData = { h, c, ca, s -> viewModel.clearBrowsingData(h, c, ca, s) },
-                            onBack = { viewModel.setOverlay(OverlayScreen.NONE) }
-                        )
-                    }
-                    OverlayScreen.SETTINGS -> SettingsScreen(
-                        settings = settings,
-                        engineVersionInfo = viewModel.engineManager.getEngineVersionInfo(),
+                }
+                OverlayScreen.SETTINGS -> {
+                    val engineInfo = remember { viewModel.engineManager.inspectRuntimeEngineInfo() }
+                    SettingsScreen(
+                        settings = effectiveSettings,
+                        engineInfo = engineInfo,
                         onUpdateSettings = { viewModel.updateSettings(it) },
                         onOpenOverlay = { viewModel.setOverlay(it) },
+                        onClearBrowsingData = { h, c, ca, s -> viewModel.clearBrowsingData(h, c, ca, s) },
                         onExportSettings = { exportSettingsLauncher.launch("helix_settings.json") },
                         onImportSettings = { importSettingsLauncher.launch(arrayOf("application/json", "*/*")) },
                         onResetSettings = { viewModel.resetSettings() },
                         onBack = { viewModel.setOverlay(OverlayScreen.NONE) }
                     )
-                    OverlayScreen.WALLPAPER_STUDIO -> WallpaperStudioScreen(
-                        settings = settings,
-                        onUpdateSettings = { viewModel.updateSettings(it) },
-                        onPickCustomWallpaper = {
-                            wallpaperPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-                        },
-                        onBack = { viewModel.setOverlay(OverlayScreen.NONE) }
-                    )
                 }
+                OverlayScreen.WALLPAPER_STUDIO -> WallpaperStudioScreen(
+                    settings = effectiveSettings,
+                    onUpdateSettings = { viewModel.updateSettings(it) },
+                    onPickCustomWallpaper = {
+                        wallpaperPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                    },
+                    onBack = { viewModel.setOverlay(OverlayScreen.NONE) }
+                )
             }
         }
 
@@ -569,11 +582,10 @@ private fun HelixBrowserRoot(viewModel: BrowserViewModel) {
             )
         }
 
-        // Runtime WebRTC Camera / Mic / Geolocation Permission Prompt
         pendingPermission?.let { req ->
             AlertDialog(
                 onDismissRequest = { viewModel.resolveWebPermission(false) },
-                title = { Text("Website Permission Request") },
+                title = { Text("Permission request") },
                 text = {
                     val readable = req.resources.joinToString(", ") {
                         when (it) {
@@ -583,7 +595,7 @@ private fun HelixBrowserRoot(viewModel: BrowserViewModel) {
                             else -> it
                         }
                     }
-                    Text("${req.origin} requests access to: $readable.")
+                    Text("${req.origin} wants to use your $readable.")
                 },
                 confirmButton = {
                     Button(onClick = {

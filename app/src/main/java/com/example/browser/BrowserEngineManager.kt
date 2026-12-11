@@ -17,8 +17,10 @@ import android.webkit.WebSettings
 import android.webkit.WebStorage
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import com.example.BuildConfig
 import com.example.data.model.BrowserSettings
 import com.example.data.model.ReaderArticle
+import com.example.data.model.RuntimeEngineInfo
 import com.example.extensions.ExtensionRecord
 import com.example.extensions.ExtensionRuntimeBridge
 import com.example.privacy.AdBlockEngine
@@ -138,8 +140,14 @@ class BrowserEngineManager(
 
     private fun resolveUserAgent(isDesktopMode: Boolean, customUa: String): String {
         if (customUa.isNotBlank()) return customUa.trim()
-        if (isDesktopMode) return DESKTOP_CHROME_UA
-        return defaultMobileUa.ifBlank { MOBILE_CHROME_FALLBACK_UA }
+        val baseUa = defaultMobileUa.ifBlank {
+            runCatching { WebSettings.getDefaultUserAgent(appContext) }.getOrDefault("")
+        }
+        if (!isDesktopMode) return baseUa
+        // Derive desktop UA cleanly from the device's actual runtime UA without spoofing a fake Chromium version
+        val chromeMatch = Regex("Chrome/[0-9.]+").find(baseUa)?.value ?: "Chrome/0.0.0.0"
+        val webkitMatch = Regex("AppleWebKit/[0-9.]+").find(baseUa)?.value ?: "AppleWebKit/537.36"
+        return "Mozilla/5.0 (X11; Linux x86_64) $webkitMatch (KHTML, like Gecko) $chromeMatch Safari/537.36"
     }
 
     private fun createWebViewClient(tabId: String, isPrivate: Boolean): WebViewClient = object : WebViewClient() {
@@ -183,7 +191,7 @@ class BrowserEngineManager(
                 safeUrl,
                 view?.title?.takeIf { it.isNotBlank() } ?: safeUrl,
                 true,
-                15,
+                view?.progress ?: 0,
                 view?.canGoBack() ?: false,
                 view?.canGoForward() ?: false
             )
@@ -440,23 +448,34 @@ class BrowserEngineManager(
         CookieManager.getInstance().flush()
     }
 
-    fun getEngineVersionInfo(): String {
+    fun inspectRuntimeEngineInfo(): RuntimeEngineInfo {
         val pkg = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            WebView.getCurrentWebViewPackage()
+            runCatching { WebView.getCurrentWebViewPackage() }.getOrNull()
         } else null
-        return if (pkg != null) {
-            "Android Chromium WebView ${pkg.versionName} (${pkg.packageName})"
-        } else {
-            "Android System WebView (SDK ${Build.VERSION.SDK_INT})"
-        }
+        val defaultUa = runCatching { WebSettings.getDefaultUserAgent(appContext) }.getOrDefault("")
+        val chromeVer = Regex("Chrome/([0-9.]+)").find(defaultUa)?.groupValues?.getOrNull(1)
+            ?: pkg?.versionName
+            ?: "Unavailable"
+        val blinkVer = Regex("AppleWebKit/([0-9.]+)").find(defaultUa)?.groupValues?.getOrNull(1)
+            ?: "Unavailable"
+
+        return RuntimeEngineInfo(
+            engineType = "Android System WebView (Native Chromium engine not linked in this APK)",
+            isNativeChromiumLinked = false,
+            webViewPackage = pkg?.let { "${it.packageName} (${it.versionName})" }
+                ?: "System WebView (Android SDK ${Build.VERSION.SDK_INT})",
+            runtimeChromiumVersion = chromeVer,
+            blinkVersion = blinkVer,
+            v8Version = "Managed by system WebView runtime (not exposed via WebView API)",
+            buildChannel = BuildConfig.BUILD_CHANNEL,
+            buildDate = BuildConfig.BUILD_DATE,
+            pinnedTargetVersion = BuildConfig.PINNED_CHROMIUM_VERSION,
+            pinnedTargetBranch = BuildConfig.PINNED_CHROMIUM_BRANCH,
+            pinnedTargetBaseCommit = BuildConfig.PINNED_CHROMIUM_BASE_COMMIT
+        )
     }
 
     companion object {
-        const val DESKTOP_CHROME_UA =
-            "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/135.0.7049.111 Safari/537.36"
-        const val MOBILE_CHROME_FALLBACK_UA =
-            "Mozilla/5.0 (Linux; Android 15; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/135.0.7049.111 Mobile Safari/537.36"
-
         fun resolveInputToUrl(input: String, searchTemplate: String, httpsFirst: Boolean): String {
             val trimmed = input.trim()
             if (trimmed.isEmpty()) return ""
@@ -473,7 +492,7 @@ class BrowserEngineManager(
                 if (searchTemplate.contains("%s")) {
                     searchTemplate.replace("%s", encoded)
                 } else {
-                    "https://duckduckgo.com/?q=$encoded"
+                    "https://www.google.com/search?q=$encoded"
                 }
             }
         }

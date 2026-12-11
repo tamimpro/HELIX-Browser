@@ -45,14 +45,5 @@ abstract class HelixDatabase : RoomDatabase() {
                     .also { INSTANCE = it }
             }
         }
-
-        val DEFAULT_ASTRONOMY_SHORTCUTS = listOf(
-            ShortcutEntity(title = "Stellarium Web", url = "https://stellarium-web.org", category = "Planetarium", sortOrder = 0),
-            ShortcutEntity(title = "NASA Eyes", url = "https://eyes.nasa.gov", category = "Solar System", sortOrder = 1),
-            ShortcutEntity(title = "ESA Sky", url = "https://sky.esa.int", category = "Observatory", sortOrder = 2),
-            ShortcutEntity(title = "Aladin Lite", url = "https://aladin.cds.unistra.fr/AladinLite/", category = "Sky Atlas", sortOrder = 3),
-            ShortcutEntity(title = "Astrometry.net", url = "https://nova.astrometry.net", category = "Plate Solving", sortOrder = 4),
-            ShortcutEntity(title = "SIMBAD", url = "https://simbad.cds.unistra.fr/simbad/", category = "Database", sortOrder = 5)
-        )
     }
 }

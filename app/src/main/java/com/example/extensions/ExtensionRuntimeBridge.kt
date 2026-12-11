@@ -136,7 +136,7 @@ class ExtensionRuntimeBridge(private val context: Context) {
     }
 
     companion object {
-        const val PINNED_CHROMIUM_TARGET = "135.0.7049.111 (Desktop-Android Extensions Flag)"
+        const val PINNED_CHROMIUM_TARGET = "159.0.8154.58 (refs/branch-heads/8154)"
 
         /**
          * Transparent API readiness matrix for Muse from Meta (jnakhhjmpmoohbjgfccbccfoifnmbdjd).

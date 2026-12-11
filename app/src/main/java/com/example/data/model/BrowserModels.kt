@@ -33,13 +33,27 @@ enum class SearchEnginePreset(
     val searchUrlTemplate: String,
     val homepageUrl: String
 ) {
-    DUCKDUCKGO("duckduckgo", "DuckDuckGo", "https://duckduckgo.com/?q=%s", "https://duckduckgo.com"),
     GOOGLE("google", "Google", "https://www.google.com/search?q=%s", "https://www.google.com"),
+    DUCKDUCKGO("duckduckgo", "DuckDuckGo", "https://duckduckgo.com/?q=%s", "https://duckduckgo.com"),
     BRAVE("brave", "Brave Search", "https://search.brave.com/search?q=%s", "https://search.brave.com"),
     STARTPAGE("startpage", "Startpage", "https://www.startpage.com/do/search?q=%s", "https://www.startpage.com"),
     ECOSIA("ecosia", "Ecosia", "https://www.ecosia.org/search?q=%s", "https://www.ecosia.org"),
-    CUSTOM("custom", "Custom Search", "https://duckduckgo.com/?q=%s", "https://duckduckgo.com")
+    CUSTOM("custom", "Custom Search", "https://www.google.com/search?q=%s", "https://www.google.com")
 }
+
+data class RuntimeEngineInfo(
+    val engineType: String,
+    val isNativeChromiumLinked: Boolean,
+    val webViewPackage: String,
+    val runtimeChromiumVersion: String,
+    val blinkVersion: String,
+    val v8Version: String,
+    val buildChannel: String,
+    val buildDate: String,
+    val pinnedTargetVersion: String,
+    val pinnedTargetBranch: String,
+    val pinnedTargetBaseCommit: String
+)
 
 enum class WallpaperPreset(
     val id: String,
@@ -134,12 +148,12 @@ data class BrowserSettings(
     val animationsEnabled: Boolean = true,
     val wallpaperPreset: WallpaperPreset = WallpaperPreset.HELIX_NEBULA,
     val customWallpaperUri: String? = null,
-    val wallpaperDimAlpha: Float = 0.35f,
+    val wallpaperDimAlpha: Float = 0.42f,
     val wallpaperBlurDp: Float = 0f,
-    val cardOpacity: Float = 0.72f,
-    val animatedStarfield: Boolean = true,
-    val searchEngine: SearchEnginePreset = SearchEnginePreset.DUCKDUCKGO,
-    val customSearchUrl: String = "https://duckduckgo.com/?q=%s",
+    val cardOpacity: Float = 0.78f,
+    val animatedStarfield: Boolean = false,
+    val searchEngine: SearchEnginePreset = SearchEnginePreset.GOOGLE,
+    val customSearchUrl: String = "https://www.google.com/search?q=%s",
     val startupBehavior: StartupBehavior = StartupBehavior.RESTORE_SESSION,
     val defaultDesktopMode: Boolean = false,
     val textScalePercent: Int = 100,

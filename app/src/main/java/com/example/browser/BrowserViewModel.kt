@@ -202,9 +202,6 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     private fun initializeLocalState() {
         viewModelScope.launch(Dispatchers.IO) {
-            if (db.shortcutDao().count() == 0) {
-                db.shortcutDao().insertAll(HelixDatabase.DEFAULT_ASTRONOMY_SHORTCUTS)
-            }
             val initialSettings = prefsRepo.settingsFlow.first()
             adBlockEngine.updateSettings(initialSettings)
             engineManager.currentSettings = initialSettings
@@ -272,7 +269,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         _overlayScreen.value = OverlayScreen.NONE
         _tabs.update { list ->
             list.map {
-                if (it.id == tab.id) it.copy(url = resolved, title = resolved, isLoading = true, loadProgress = 10, blockedCount = 0)
+                if (it.id == tab.id) it.copy(url = resolved, title = resolved, isLoading = true, loadProgress = 0, blockedCount = 0)
                 else it
             }
         }
