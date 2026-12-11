@@ -75,9 +75,8 @@ jobs:
       - name: Package Dev Shell Artifact & Checksums
         run: |
           mkdir -p dist
-          VERSION_TAG="${GITHUB_REF_NAME:-dev-${GITHUB_SHA::7}}"
-          cp app/build/outputs/apk/debug/app-debug.apk "dist/helix-browser-webview-dev-${VERSION_TAG}.apk"
-          (cd dist && sha256sum *.apk > SHA256SUMS.txt)
+          cp app/build/outputs/apk/debug/app-debug.apk "dist/helix-browser-webview-dev.apk"
+          (cd dist && sha256sum helix-browser-webview-dev.apk > SHA256SUMS.txt)
           ls -lh dist/
           cat dist/SHA256SUMS.txt
 
@@ -87,6 +86,36 @@ jobs:
           name: helix-webview-dev-${{ github.run_number }}
           path: dist/*
           retention-days: 14
+
+      - name: Update Rolling Pre-Release Tag (webview-dev-latest)
+        if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master'))
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -f webview-dev-latest "${GITHUB_SHA}"
+          git push origin -f refs/tags/webview-dev-latest
+
+      - name: Publish WebView Dev Preview APK to GitHub Releases
+        if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master'))
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: webview-dev-latest
+          name: Helix Browser Dev Preview (WebView Shell)
+          prerelease: true
+          generate_release_notes: false
+          body: |
+            ### Download Installable Android APK
+            Download **`helix-browser-webview-dev.apk`** from **Assets** below to install on your Android device.
+
+            - **Commit:** `${{ github.sha }}`
+            - **Build Run:** `#${{ github.run_number }}`
+            - **Runtime Engine in this APK:** Android System WebView (Dev Preview Shell)
+            - **Pinned Native Chromium Target:** `159.0.8154.58` (`refs/branch-heads/8154`) — *not compiled into this WebView shell APK*
+
+            > **Note:** This pre-release provides an installable APK for testing the Helix Browser Android UI, Google default search, Settings, tabs, bookmarks, privacy shield, and About Helix runtime diagnostics. Full native Chromium `159.0.8154.58` compilation and Chrome Web Store / Muse from Meta extension support require running the self-hosted `chromium-native-engine-staged.yml` workflow.
+          files: |
+            dist/helix-browser-webview-dev.apk
+            dist/SHA256SUMS.txt
 
       - name: Production Native Chromium Release Gate (Tags Only)
         if: startsWith(github.ref, 'refs/tags/v')
