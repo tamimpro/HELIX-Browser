@@ -1,0 +1,23 @@
+<resources>
+    <string name="app_name">Helix Browser</string>
+    <string name="tagline">Window into the Universe</string>
+    <string name="search_or_url_placeholder">Search or enter web address</string>
+    <string name="private_mode_label">Private Browsing</string>
+    <string name="tab_new">New Tab</string>
+    <string name="tab_new_private">New Private Tab</string>
+    <string name="tabs_title">Tabs</string>
+    <string name="bookmarks_title">Bookmarks</string>
+    <string name="history_title">History</string>
+    <string name="downloads_title">Downloads</string>
+    <string name="extensions_title">Extensions</string>
+    <string name="privacy_shield_title">Privacy Shield</string>
+    <string name="settings_title">Settings</string>
+    <string name="reader_mode">Reader Mode</string>
+    <string name="desktop_site">Desktop Site</string>
+    <string name="find_in_page">Find in Page</string>
+    <string name="translate_page">Translate Page</string>
+    <string name="share_page">Share</string>
+    <string name="qr_code_title">Page QR Code</string>
+    <string name="voice_search_prompt">Speak your search query</string>
+    <string name="muse_extension_name">Muse from Meta</string>
+</resources>

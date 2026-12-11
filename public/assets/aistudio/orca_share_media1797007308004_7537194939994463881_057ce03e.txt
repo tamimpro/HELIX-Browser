@@ -1,0 +1,611 @@
+# Project: Helix Browser
+### A Premium Chromium-Based Android Browser with Advanced Extension Support
+
+## 1. Your Role
+
+Act as a senior full-stack Android developer, Chromium browser engineer, browser-extension specialist, UI/UX designer, and software architect.
+
+Your task is to research, architect, develop, test, and deliver a fully functional Android browser named **Helix Browser**.
+
+This must be a real, production-oriented browser application, not a basic Android WebView wrapper or a visual prototype.
+
+Prioritize performance, stability, security, extension compatibility, and an exceptionally polished user experience.
+
+---
+
+# 2. MOST IMPORTANT PRIORITY: Browser Extension Compatibility
+
+**This is the highest-priority requirement of the entire project.**
+
+I specifically want to use the official **Muse from Meta Chrome Extension** inside Helix Browser.
+
+Official extension:
+https://chromewebstore.google.com/detail/muse-from-meta/jnakhhjmpmoohbjgfccbccfoifnmbdjd
+
+Do not treat extension support as a simple optional feature. Design the browser architecture around genuine extension compatibility from the beginning.
+
+### Research before implementation
+
+First, deeply investigate:
+
+- The current Muse from Meta Chrome Extension.
+- Its actual extension manifest and minimum browser requirements.
+- Manifest V3 compatibility.
+- Required Chrome extension APIs and permissions.
+- Background scripts and extension lifecycle.
+- Side Panel API requirements.
+- Tab management, tab groups, scripting, debugger, storage, and other APIs it actually uses.
+- Any API restrictions or missing functionality in Android Chromium builds.
+- Existing Android Chromium browsers and projects that successfully support extensions.
+
+Determine the most reliable and technically appropriate way to run Muse on Android.
+
+Do not assume that an extension works merely because it installs successfully.
+
+### Extension engine
+
+Use a genuine Chromium-based extension runtime with the broadest practical support for:
+
+- Manifest V2 and Manifest V3 where technically feasible.
+- Chrome Web Store installation.
+- Background scripts and Manifest V3 service workers.
+- Content scripts.
+- Extension storage.
+- Extension messaging.
+- Permissions and host permissions.
+- `chrome.tabs`.
+- `chrome.scripting`.
+- `chrome.runtime`.
+- `chrome.storage`.
+- `chrome.action`.
+- Tab groups.
+- Context menus.
+- Required debugging and automation APIs.
+- Side Panel API or a compatible mobile implementation.
+
+Do not use a conventional Android WebView as a substitute for a full extension-capable Chromium browser.
+
+### Muse Side Panel: Critical Requirement
+
+Muse is designed to operate through Chrome's side panel.
+
+Investigate how to provide equivalent functionality on Android.
+
+If the original desktop side panel is unavailable, implement a browser-native mobile extension panel that can correctly host the extension's actual side-panel page and preserve the required extension API behaviour.
+
+The mobile panel should:
+
+- Open from the extension's toolbar icon.
+- Work alongside the current webpage.
+- Preserve the extension's session and state.
+- Support page interactions and browser automation.
+- Remain available while navigating between supported tabs.
+- Have a smooth expand, collapse, and dismiss animation.
+- Support a minimized floating icon or compact draggable panel.
+- Allow users to restore the extension panel instantly.
+- Avoid reloading or restarting Muse unnecessarily.
+
+Do not modify the official Muse extension or bypass its security restrictions to create fake compatibility.
+
+### Extension manager
+
+Create a complete extension management system.
+
+Users should be able to:
+
+- Browse and install extensions from the Chrome Web Store.
+- Install local CRX or ZIP packages where supported.
+- Enable or disable extensions.
+- Uninstall extensions.
+- Manage individual extension permissions.
+- Configure access to websites.
+- View extension details and version information.
+- Update installed extensions.
+- Access extension settings.
+- Open and minimize extension interfaces.
+
+### Muse acceptance test
+
+Before declaring the browser complete, demonstrate that the official Muse extension can:
+
+1. Install successfully.
+2. Authenticate with a Muse account.
+3. Open its interface inside Helix.
+4. Read webpage content when authorized.
+5. Interact with supported webpages.
+6. Navigate and manage its browser tasks.
+7. Maintain its session while switching tabs.
+8. Minimize and restore its interface without losing state.
+
+Test the actual extension, not a mock extension or a demonstration page.
+
+If a required API cannot be implemented, document the exact limitation and investigate a genuine alternative. Never falsely claim that Muse is supported.
+
+---
+
+# 3. Chromium Engine and Browser Architecture
+
+Use the latest appropriate stable Chromium release available when development begins.
+
+Requirements:
+
+- Pin the exact Chromium version and source revision.
+- Use security-patched stable components.
+- Monitor Chromium security updates.
+- Keep the browser update process maintainable.
+- Avoid unnecessary modifications to the Chromium rendering engine.
+- Maintain compatibility with modern websites and web standards.
+- Enable hardware acceleration.
+- Support modern JavaScript, CSS, WebRTC, WebGL and WebGPU where available.
+- Optimize rendering, memory management, scrolling, and page loading.
+- Support Android's native architecture and lifecycle.
+
+Choose the architecture after researching existing open-source Chromium extension implementations.
+
+Prefer a maintainable native Android shell with an appropriately integrated Chromium engine.
+
+Do not sacrifice extension functionality just to make the initial implementation easier.
+
+Document all major architectural decisions and third-party dependencies.
+
+---
+
+# 4. Visual Identity and Overall Design
+
+Browser name: **Helix Browser**
+
+Design philosophy:
+
+- Minimal.
+- Professional.
+- Premium.
+- Modern.
+- Visually immersive.
+- Extremely smooth.
+- Elegant rather than unnecessarily complicated.
+
+Create a distinctive browser identity with a modern, minimal Helix logo.
+
+Use high-quality visual assets, sophisticated gradients, subtle glass effects, refined shadows, smooth transitions, and carefully designed interface components.
+
+Avoid the typical generic browser interface.
+
+### Theme support
+
+Provide:
+
+- Beautiful light mode.
+- Beautiful dark mode.
+- Automatic system theme.
+- Custom accent colours.
+- Multiple interface colour schemes.
+- Optional AMOLED black mode.
+
+Make every component consistent across all themes.
+
+### Animation
+
+Use fluid animations for:
+
+- Tab switching.
+- Opening and closing menus.
+- Address bar interaction.
+- Extension panels.
+- Homepage transitions.
+- Download progress.
+- Settings navigation.
+- Bottom navigation and browser controls.
+
+Use hardware-accelerated animations where appropriate.
+
+Animations must remain smooth without unnecessarily consuming RAM, battery, or CPU resources.
+
+Respect Android's reduced-motion settings.
+
+---
+
+# 5. Beautiful Homepage: Sky, Stars and Nebula
+
+The homepage should be one of Helix's most distinctive features.
+
+Create a beautiful astronomy-inspired homepage with premium-quality visual artwork.
+
+### Wallpapers
+
+Include a collection of high-resolution wallpapers featuring:
+
+- Deep-space nebulae.
+- Beautiful star fields.
+- Galaxies.
+- Night skies.
+- Cosmic clouds.
+- Star clusters.
+- Deep blue and violet space.
+- Minimal astronomical artwork.
+
+Allow users to:
+
+- Select a wallpaper.
+- Upload their own image.
+- Set a custom background.
+- Change background intensity.
+- Adjust blur and transparency.
+- Enable subtle animated backgrounds.
+- Restore the default wallpaper.
+
+Use optimized assets and adaptive resolution to prevent unnecessary resource consumption.
+
+### Homepage layout
+
+Include:
+
+- Elegant search/address bar.
+- Customizable website shortcuts.
+- Recently visited websites.
+- Frequently visited websites.
+- Bookmarks.
+- Download shortcut.
+- Private browsing shortcut.
+- Quick access to browser settings.
+
+### Default astronomy shortcuts
+
+Include a few useful astronomy and astrometry resources:
+
+- Stellarium Web.
+- NASA Eyes.
+- ESA Sky.
+- Aladin Lite.
+- Astrometry.net.
+- SIMBAD Astronomical Database.
+
+Allow users to edit, remove, and add shortcuts.
+
+The homepage should feel like opening a beautiful window into the universe.
+
+---
+
+# 6. Complete Browser Features
+
+Implement the essential functionality users expect from a modern Chrome-class browser.
+
+### Tabs
+
+- Multiple tabs.
+- Tab switcher.
+- Tab groups.
+- Pin tabs.
+- Duplicate tabs.
+- Close other tabs.
+- Recently closed tabs.
+- Restore previous session.
+- Background tab loading controls.
+- Smooth tab animations.
+- Private tabs.
+
+### Address and search bar
+
+- Smart URL detection.
+- Search suggestions.
+- Search engine selection.
+- Custom search engines.
+- Search history suggestions.
+- Copy and share URL.
+- QR code generation and scanning.
+- Voice search where supported.
+
+### Bookmarks and history
+
+- Bookmark management.
+- Bookmark folders.
+- Bookmark import/export.
+- Browsing history.
+- Search history.
+- Clear selected history.
+- Recently visited websites.
+
+### Downloads
+
+- Native download manager.
+- Download progress.
+- Pause and resume where supported.
+- Download notifications.
+- Download folder selection.
+- File type handling.
+- Download history.
+- Open, share, and delete downloaded files.
+
+### Other essential capabilities
+
+- Desktop site mode.
+- Reader mode.
+- Find in page.
+- Page translation.
+- Webpage sharing.
+- Full-screen browsing.
+- Picture-in-picture.
+- Media playback controls.
+- WebRTC support.
+- Camera, microphone, and location permissions.
+- Pop-up management.
+- Website-specific settings.
+- Password manager and autofill.
+- Form autofill.
+- Custom user-agent options.
+- Text scaling.
+- Accessibility options.
+
+Make these functions genuinely operational rather than decorative UI elements.
+
+---
+
+# 7. Advanced Privacy and Ad Blocking
+
+Implement optional, configurable privacy features.
+
+### Built-in ad blocker
+
+Use an efficient browser-side network request blocking approach.
+
+Features:
+
+- Ad blocking.
+- Tracker blocking.
+- Malicious domain blocking.
+- Configurable filter lists.
+- Custom filter lists.
+- Website allowlist.
+- Per-site blocking controls.
+- Blocking statistics.
+- One-tap enable/disable.
+
+Block requests before the browser retrieves the blocked resources whenever technically possible.
+
+Do not rely on hiding advertisements with CSS after downloading them.
+
+Do not send browsing activity to an external ad-blocking service.
+
+Keep filter lists and relevant settings locally, with clearly documented update sources.
+
+### Privacy controls
+
+Include:
+
+- Incognito/private browsing.
+- Clear browsing data.
+- Cookie controls.
+- Third-party cookie restrictions.
+- HTTPS preference.
+- Secure DNS options.
+- WebRTC privacy controls.
+- Tracking protection.
+- Do Not Track option.
+- Permission management.
+- Automatic clearing of private-session data.
+- Optional fingerprinting protection.
+
+Explain the security and compatibility consequences of stronger privacy settings.
+
+Never claim that browser-side ad blocking can prevent websites from storing information already received by their servers.
+
+---
+
+# 8. Maximum Settings and Customization
+
+Provide a detailed but well-organized settings system.
+
+Settings should include:
+
+**Appearance**
+- Light/dark/system theme.
+- AMOLED black.
+- Accent colour.
+- Wallpaper.
+- Homepage customization.
+- Toolbar layout.
+- Interface animations.
+
+**Browser**
+- Default search engine.
+- Homepage.
+- Startup behaviour.
+- Default download directory.
+- Tab behaviour.
+- Desktop mode preferences.
+- Text scaling.
+
+**Extensions**
+- Extension manager.
+- Permissions.
+- Installation sources.
+- Extension updates.
+- Extension panel behaviour.
+- Floating/minimized extension controls.
+
+**Privacy and Security**
+- Ad blocking.
+- Tracking prevention.
+- Cookies.
+- Site permissions.
+- Secure DNS.
+- Clear browsing data.
+- Private browsing options.
+
+**Performance**
+- Memory management.
+- Background activity.
+- Preloading.
+- Hardware acceleration.
+- Battery optimization.
+- Animation preferences.
+
+**Advanced**
+- Developer tools where feasible.
+- Experimental features.
+- Custom user agent.
+- Import/export settings.
+- Reset browser settings.
+- Chromium version and browser information.
+
+Keep the settings interface clean, searchable, and easy to understand.
+
+---
+
+# 9. Performance and Stability
+
+Performance is a core requirement.
+
+Optimize for real Android devices, including mid-range devices.
+
+Prioritize:
+
+- Fast startup.
+- Low memory overhead.
+- Smooth scrolling.
+- Responsive tab switching.
+- Efficient background processes.
+- Proper Android lifecycle handling.
+- Battery efficiency.
+- Crash recovery.
+- Session restoration.
+- Stable downloads.
+- Reliable extension execution.
+
+Do not introduce expensive visual effects that make everyday browsing slower.
+
+Test performance with multiple tabs, heavy websites, videos, and active extensions.
+
+---
+
+# 10. Security and Data Protection
+
+Implement proper security practices.
+
+- Store sensitive information securely using Android Keystore where appropriate.
+- Protect saved passwords.
+- Use encrypted local storage for sensitive browser data.
+- Enforce appropriate extension permission boundaries.
+- Display clear permission prompts.
+- Separate private browsing data from normal sessions.
+- Never expose secrets or signing keys in the source code.
+- Avoid unnecessary telemetry.
+- Do not collect browsing activity without explicit user consent.
+
+Audit third-party libraries and inherited Chromium patches.
+
+Document the browser's privacy model and known limitations.
+
+---
+
+# 11. GitHub Repository and Automated APK Releases
+
+Set up a complete, professional GitHub repository.
+
+The repository should contain:
+
+- Well-organized source code.
+- README.md.
+- Installation instructions.
+- Architecture documentation.
+- Build instructions.
+- Dependencies and licences.
+- Screenshots.
+- Known issues.
+- GitHub Actions workflows.
+
+### GitHub Actions
+
+Create a working workflow that automatically builds Android APKs.
+
+Requirements:
+
+1. Run appropriate build and validation checks.
+2. Build a debug APK for development builds.
+3. Support release APK builds.
+4. Trigger release builds when a version tag is pushed, such as `v1.0.0`.
+5. Publish the APK as a downloadable GitHub Release asset.
+6. Upload build artifacts.
+7. Generate checksums for release files.
+8. Include build/version information.
+9. Preserve signing credentials securely through GitHub Secrets.
+10. Never commit private keystores or passwords.
+
+I want a direct APK download link available from the GitHub Releases page.
+
+Investigate the resource requirements of building Chromium. If GitHub-hosted runners cannot reliably handle the complete native Chromium build, design an appropriate self-hosted or staged build approach. Do not pretend that an incomplete workflow is a successful Chromium build.
+
+---
+
+# 12. Development and Testing Strategy
+
+Work in organized development phases.
+
+### Phase 1 — Research and architecture
+
+Research Chromium, Android extension runtimes, Muse compatibility, and the required APIs.
+
+Create an architecture plan and identify technical risks before implementation.
+
+### Phase 2 — Browser foundation
+
+Implement the Chromium engine, Android application structure, navigation, tabs, and core browsing experience.
+
+### Phase 3 — Extension runtime
+
+Implement extension installation, management, API compatibility, and the Muse mobile panel.
+
+This phase must receive the highest testing priority.
+
+### Phase 4 — User interface
+
+Implement the Helix visual identity, homepage, astronomy wallpapers, themes, and polished animations.
+
+### Phase 5 — Privacy and advanced features
+
+Implement ad blocking, tracker protection, downloads, bookmarks, history, and advanced settings.
+
+### Phase 6 — Optimization and testing
+
+Test real websites, extension compatibility, Android lifecycle behaviour, performance, privacy, and stability.
+
+### Phase 7 — GitHub automation
+
+Configure automated builds, artifacts, versioning, and GitHub Releases.
+
+---
+
+# 13. Final Delivery Requirements
+
+Deliver a functional Android project, not merely a design concept.
+
+The final project must include:
+
+- Complete Android source code.
+- Chromium integration.
+- Extension runtime.
+- Muse compatibility implementation.
+- Modern browser interface.
+- Astronomy-inspired homepage.
+- Light and dark themes.
+- Privacy and ad-blocking features.
+- Comprehensive settings.
+- Working GitHub Actions workflow.
+- APK release automation.
+- Complete README and build documentation.
+
+### Final acceptance criteria
+
+The project is not considered complete until:
+
+- Normal websites load and work correctly.
+- Browser navigation and tabs work.
+- The UI is polished and responsive.
+- Light and dark themes work.
+- Extension installation works.
+- The official Muse from Meta extension passes the real compatibility tests.
+- Muse can be opened, minimized, restored, and used alongside webpages.
+- Privacy controls work as described.
+- APK builds successfully.
+- GitHub Releases provide a downloadable APK.
+
+**Final instruction:** Research deeply, choose the right technical architecture, and prioritize real functionality over visual demonstrations. Never replace a difficult feature with a fake button or simulated result. Build Helix Browser as a serious, maintainable Android browser with Muse extension compatibility as its defining capability.

@@ -1,0 +1,93 @@
+name: Staged Native Chromium Desktop-Android Engine Build (Self-Hosted)
+
+# IMPORTANT INFRASTRUCTURE NOTE:
+# Standard GitHub-hosted runners (~14 GB free disk, 7-16 GB RAM) CANNOT compile
+# full upstream Chromium for Android (requires ~150 GB SSD, 32-64 GB RAM, 16+ CPU cores).
+# This staged workflow targets a self-hosted Linux x64 runner labeled:
+#   [self-hosted, linux, x64, chromium-builder]
+# It checks out pinned Chromium 135.0.7049.111 with `enable_desktop_android_extensions = true`
+# to build the full native extension runtime required for official Muse from Meta support.
+
+on:
+  workflow_dispatch:
+    inputs:
+      chromium_version:
+        description: 'Pinned upstream Chromium release tag'
+        required: true
+        default: '135.0.7049.111'
+      target_cpu:
+        description: 'Android ABI architecture'
+        required: true
+        default: 'arm64'
+
+jobs:
+  build_native_chromium_android:
+    name: Compile Chromium Android (${{ inputs.chromium_version || '135.0.7049.111' }})
+    runs-on: [self-hosted, linux, x64, chromium-builder]
+    timeout-minutes: 360
+
+    env:
+      CHROMIUM_TAG: ${{ inputs.chromium_version || '135.0.7049.111' }}
+      CHROMIUM_ROOT: /var/cache/helix-chromium
+
+    steps:
+      - name: Checkout Helix Browser Repository
+        uses: actions/checkout@v4
+
+      - name: Verify Self-Hosted Runner Hardware Prerequisites
+        run: |
+          echo "Checking CPU, RAM, and Disk space..."
+          nproc
+          free -h
+          df -h /
+          AVAIL_GB=$(df -BG --output=avail / | tail -1 | tr -dc '0-9')
+          if [ "$AVAIL_GB" -lt 120 ]; then
+            echo "::error::Insufficient disk space (${AVAIL_GB}GB available). At least 120GB free SSD required."
+            exit 1
+          fi
+
+      - name: Ensure depot_tools is Installed
+        run: |
+          mkdir -p "$CHROMIUM_ROOT"
+          if [ ! -d "$CHROMIUM_ROOT/depot_tools" ]; then
+            git clone https://chromium.googlesource.com/chromium/tools/depot_tools.git "$CHROMIUM_ROOT/depot_tools"
+          fi
+          echo "$CHROMIUM_ROOT/depot_tools" >> "$GITHUB_PATH"
+
+      - name: Sync Pinned Chromium Source Tree
+        run: |
+          cd "$CHROMIUM_ROOT"
+          if [ ! -d src ]; then
+            fetch --nohooks android
+          fi
+          cd src
+          git fetch --tags origin "refs/tags/${CHROMIUM_TAG}:refs/tags/${CHROMIUM_TAG}"
+          git checkout -f "tags/${CHROMIUM_TAG}"
+          gclient sync --with_branch_heads --with_tags --reset -D
+
+      - name: Configure Helix GN Arguments (enable_desktop_android_extensions = true)
+        run: |
+          mkdir -p "$CHROMIUM_ROOT/src/out/HelixArm64"
+          cp "${GITHUB_WORKSPACE}/chromium/args.gn" "$CHROMIUM_ROOT/src/out/HelixArm64/args.gn"
+          cd "$CHROMIUM_ROOT/src"
+          gn gen out/HelixArm64
+
+      - name: Compile ChromePublic APK with Desktop Android Extensions
+        run: |
+          cd "$CHROMIUM_ROOT/src"
+          autoninja -C out/HelixArm64 chrome_public_apk
+
+      - name: Package & Checksum Native Chromium Extension APK
+        run: |
+          mkdir -p "${GITHUB_WORKSPACE}/dist-chromium"
+          cp "$CHROMIUM_ROOT/src/out/HelixArm64/apks/ChromePublic.apk" \
+             "${GITHUB_WORKSPACE}/dist-chromium/helix-native-chromium-${CHROMIUM_TAG}-arm64.apk"
+          cd "${GITHUB_WORKSPACE}/dist-chromium"
+          sha256sum *.apk > SHA256SUMS.txt
+
+      - name: Upload Native Chromium Engine Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: helix-native-chromium-${{ inputs.chromium_version || '135.0.7049.111' }}
+          path: dist-chromium/*
+          retention-days: 14

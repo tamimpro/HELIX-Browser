@@ -1,0 +1,28 @@
+# Helix Browser — Pinned Chromium Desktop-Android Extensions GN Arguments
+# Target Upstream Chromium Stable Tag: 135.0.7049.111
+# Requires Linux x64 build host with >= 32 GB RAM and >= 150 GB free SSD space.
+
+target_os = "android"
+target_cpu = "arm64"
+is_debug = false
+is_official_build = false
+is_component_build = false
+
+# Keep debug symbols minimal for faster CI linking and smaller APKs
+symbol_level = 0
+blink_symbol_level = 0
+v8_symbol_level = 0
+
+# Enable upstream Chromium Android Desktop Extensions runtime (MV3, chrome.tabs, chrome.scripting, chrome.tabGroups)
+enable_desktop_android_extensions = true
+enable_guest_view = true
+enable_platform_apps = false
+
+# Modern Web Media & Codecs
+ffmpeg_branding = "Chrome"
+proprietary_codecs = true
+
+# Privacy & Security Defaults
+enable_reporting = false
+enable_nacl = false
+android_channel = "stable"

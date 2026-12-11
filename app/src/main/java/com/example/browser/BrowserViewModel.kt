@@ -1,0 +1,754 @@
+package com.example.browser
+
+import android.app.Application
+import android.app.DownloadManager
+import android.content.Context
+import android.net.Uri
+import android.os.Environment
+import android.webkit.URLUtil
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.data.local.AdBlockRuleEntity
+import com.example.data.local.BookmarkEntity
+import com.example.data.local.DownloadEntity
+import com.example.data.local.HelixDatabase
+import com.example.data.local.HistoryEntity
+import com.example.data.local.PreferencesRepository
+import com.example.data.local.SavedTabEntity
+import com.example.data.local.ShortcutEntity
+import com.example.data.local.SiteSettingEntity
+import com.example.data.model.BrowserSettings
+import com.example.data.model.BrowserTab
+import com.example.data.model.OverlayScreen
+import com.example.data.model.ReaderArticle
+import com.example.data.model.RecentlyClosedTab
+import com.example.data.model.SearchEnginePreset
+import com.example.data.model.StartupBehavior
+import com.example.data.model.TabGroup
+import com.example.data.model.TabGroupColor
+import com.example.extensions.CrxPackageParser
+import com.example.extensions.ExtensionInstallResult
+import com.example.extensions.ExtensionRecord
+import com.example.extensions.ExtensionRuntimeBridge
+import com.example.extensions.SidePanelDisplayMode
+import com.example.extensions.SidePanelUiState
+import com.example.privacy.AdBlockEngine
+import com.example.privacy.PrivacyShieldStats
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.util.UUID
+
+class BrowserViewModel(application: Application) : AndroidViewModel(application) {
+
+    private val db = HelixDatabase.getInstance(application)
+    private val prefsRepo = PreferencesRepository(application)
+    val adBlockEngine = AdBlockEngine()
+    val extensionBridge = ExtensionRuntimeBridge(application)
+    private val crxParser = CrxPackageParser(application)
+    val engineManager = BrowserEngineManager(application, adBlockEngine, extensionBridge)
+
+    val settings: StateFlow<BrowserSettings> = prefsRepo.settingsFlow.stateIn(
+        viewModelScope,
+        SharingStarted.Eagerly,
+        BrowserSettings()
+    )
+
+    val shortcuts: StateFlow<List<ShortcutEntity>> = db.shortcutDao().getAll().stateIn(
+        viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList()
+    )
+
+    val bookmarks: StateFlow<List<BookmarkEntity>> = db.bookmarkDao().getAll().stateIn(
+        viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList()
+    )
+
+    val history: StateFlow<List<HistoryEntity>> = db.historyDao().getRecent().stateIn(
+        viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList()
+    )
+
+    val frequentSites: StateFlow<List<HistoryEntity>> = db.historyDao().getFrequent().stateIn(
+        viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList()
+    )
+
+    val downloads: StateFlow<List<DownloadEntity>> = db.downloadDao().getAll().stateIn(
+        viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList()
+    )
+
+    val adBlockRules: StateFlow<List<AdBlockRuleEntity>> = db.adBlockRuleDao().getAll().stateIn(
+        viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList()
+    )
+
+    val installedExtensions: StateFlow<List<ExtensionRecord>> = db.installedExtensionDao().getAll()
+        .map { list -> list.map { ExtensionRecord.fromEntity(it) } }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    val siteSettings: StateFlow<List<SiteSettingEntity>> = db.siteSettingDao().getAll().stateIn(
+        viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList()
+    )
+
+    val shieldStats: StateFlow<PrivacyShieldStats> = adBlockEngine.stats
+
+    private val _tabs = MutableStateFlow<List<BrowserTab>>(listOf(BrowserTab(id = newTabId())))
+    val tabs: StateFlow<List<BrowserTab>> = _tabs.asStateFlow()
+
+    private val _activeTabId = MutableStateFlow(_tabs.value.first().id)
+    val activeTabId: StateFlow<String> = _activeTabId.asStateFlow()
+
+    private val _tabGroups = MutableStateFlow<List<TabGroup>>(emptyList())
+    val tabGroups: StateFlow<List<TabGroup>> = _tabGroups.asStateFlow()
+
+    private val _recentlyClosed = MutableStateFlow<List<RecentlyClosedTab>>(emptyList())
+    val recentlyClosed: StateFlow<List<RecentlyClosedTab>> = _recentlyClosed.asStateFlow()
+
+    private val _overlayScreen = MutableStateFlow(OverlayScreen.NONE)
+    val overlayScreen: StateFlow<OverlayScreen> = _overlayScreen.asStateFlow()
+
+    private val _sidePanelState = MutableStateFlow(SidePanelUiState())
+    val sidePanelState: StateFlow<SidePanelUiState> = _sidePanelState.asStateFlow()
+
+    private val _readerArticle = MutableStateFlow<ReaderArticle?>(null)
+    val readerArticle: StateFlow<ReaderArticle?> = _readerArticle.asStateFlow()
+
+    private val _findBarVisible = MutableStateFlow(false)
+    val findBarVisible: StateFlow<Boolean> = _findBarVisible.asStateFlow()
+
+    private val _findMatchInfo = MutableStateFlow(0 to 0)
+    val findMatchInfo: StateFlow<Pair<Int, Int>> = _findMatchInfo.asStateFlow()
+
+    private val _qrDialogUrl = MutableStateFlow<String?>(null)
+    val qrDialogUrl: StateFlow<String?> = _qrDialogUrl.asStateFlow()
+
+    private val _pendingPermission = MutableStateFlow<PendingWebPermission?>(null)
+    val pendingPermission: StateFlow<PendingWebPermission?> = _pendingPermission.asStateFlow()
+
+    private val _toastMessage = MutableStateFlow<String?>(null)
+    val toastMessage: StateFlow<String?> = _toastMessage.asStateFlow()
+
+    init {
+        wireEngineCallbacks()
+        initializeLocalState()
+    }
+
+    private fun wireEngineCallbacks() {
+        engineManager.onTabStateChanged = { tabId, url, title, isLoading, progress, canBack, canForward ->
+            _tabs.update { list ->
+                list.map { tab ->
+                    if (tab.id == tabId) {
+                        tab.copy(
+                            url = url,
+                            title = title.ifBlank { "New Tab" },
+                            isLoading = isLoading,
+                            loadProgress = progress,
+                            canGoBack = canBack,
+                            canGoForward = canForward
+                        )
+                    } else tab
+                }
+            }
+            if (!isLoading) persistSession()
+        }
+
+        engineManager.onPageVisited = { _, url, title, isPrivate ->
+            if (!isPrivate) {
+                viewModelScope.launch(Dispatchers.IO) {
+                    val existing = db.historyDao().findByUrl(url)
+                    if (existing != null) {
+                        db.historyDao().insert(
+                            existing.copy(
+                                title = title.ifBlank { existing.title },
+                                visitCount = existing.visitCount + 1,
+                                visitedAt = System.currentTimeMillis()
+                            )
+                        )
+                    } else {
+                        db.historyDao().insert(
+                            HistoryEntity(title = title.ifBlank { url }, url = url)
+                        )
+                    }
+                }
+            }
+        }
+
+        engineManager.onRequestBlocked = { tabId ->
+            _tabs.update { list ->
+                list.map { tab ->
+                    if (tab.id == tabId) tab.copy(blockedCount = tab.blockedCount + 1) else tab
+                }
+            }
+        }
+
+        engineManager.onDownloadRequested = { url, _, contentDisposition, mimeType, contentLength ->
+            enqueueNativeDownload(url, contentDisposition, mimeType, contentLength)
+        }
+
+        engineManager.onPermissionRequested = { perm ->
+            _pendingPermission.value = perm
+        }
+
+        engineManager.onFindMatchesUpdated = { activeOrdinal, totalMatches ->
+            _findMatchInfo.value = activeOrdinal to totalMatches
+        }
+    }
+
+    private fun initializeLocalState() {
+        viewModelScope.launch(Dispatchers.IO) {
+            if (db.shortcutDao().count() == 0) {
+                db.shortcutDao().insertAll(HelixDatabase.DEFAULT_ASTRONOMY_SHORTCUTS)
+            }
+            val initialSettings = prefsRepo.settingsFlow.first()
+            adBlockEngine.updateSettings(initialSettings)
+            engineManager.currentSettings = initialSettings
+
+            if (initialSettings.startupBehavior == StartupBehavior.RESTORE_SESSION) {
+                val saved = db.savedTabDao().getAllOnce()
+                if (saved.isNotEmpty()) {
+                    val restored = saved.map {
+                        BrowserTab(
+                            id = it.id,
+                            url = it.url,
+                            title = it.title,
+                            isPinned = it.isPinned,
+                            groupId = it.groupId,
+                            isDesktopMode = it.isDesktopMode
+                        )
+                    }
+                    _tabs.value = restored
+                    _activeTabId.value = restored.first().id
+                }
+            }
+        }
+
+        viewModelScope.launch {
+            settings.collect { s ->
+                adBlockEngine.updateSettings(s)
+                engineManager.currentSettings = s
+                engineManager.applySettingsToAll(
+                    desktopByTabId = _tabs.value.associate { it.id to it.isDesktopMode },
+                    privateByTabId = _tabs.value.associate { it.id to it.isPrivate }
+                )
+            }
+        }
+
+        viewModelScope.launch {
+            adBlockRules.collect { rules ->
+                adBlockEngine.updateUserRules(rules)
+            }
+        }
+
+        viewModelScope.launch {
+            installedExtensions.collect { exts ->
+                engineManager.activeExtensions = exts
+            }
+        }
+    }
+
+    fun activeTab(): BrowserTab {
+        val current = _tabs.value
+        return current.firstOrNull { it.id == _activeTabId.value } ?: current.first()
+    }
+
+    fun navigateActiveTab(rawInput: String) {
+        val tab = activeTab()
+        val s = settings.value
+        val template = if (s.searchEngine == SearchEnginePreset.CUSTOM) {
+            s.customSearchUrl
+        } else {
+            s.searchEngine.searchUrlTemplate
+        }
+        val resolved = BrowserEngineManager.resolveInputToUrl(rawInput, template, s.httpsFirstEnabled)
+        if (resolved.isBlank()) return
+
+        _readerArticle.value = null
+        _overlayScreen.value = OverlayScreen.NONE
+        _tabs.update { list ->
+            list.map {
+                if (it.id == tab.id) it.copy(url = resolved, title = resolved, isLoading = true, loadProgress = 10, blockedCount = 0)
+                else it
+            }
+        }
+        engineManager.loadUrl(tab.id, resolved)
+        persistSession()
+    }
+
+    fun navigateToHome() {
+        val tab = activeTab()
+        _readerArticle.value = null
+        _findBarVisible.value = false
+        _tabs.update { list ->
+            list.map {
+                if (it.id == tab.id) it.copy(url = "", title = "New Tab", isLoading = false, loadProgress = 0)
+                else it
+            }
+        }
+        persistSession()
+    }
+
+    fun createNewTab(
+        url: String = "",
+        isPrivate: Boolean = false,
+        groupId: String? = null,
+        switchTo: Boolean = true
+    ) {
+        val tab = BrowserTab(
+            id = newTabId(),
+            url = url,
+            title = if (url.isBlank()) (if (isPrivate) "Private Tab" else "New Tab") else url,
+            isPrivate = isPrivate,
+            groupId = groupId,
+            isDesktopMode = settings.value.defaultDesktopMode
+        )
+        _tabs.update { it + tab }
+        if (switchTo) {
+            selectTab(tab.id)
+        }
+        _overlayScreen.value = OverlayScreen.NONE
+        persistSession()
+    }
+
+    fun selectTab(tabId: String) {
+        _activeTabId.value = tabId
+        _readerArticle.value = null
+        _findBarVisible.value = false
+        engineManager.pauseInactiveTabs(tabId)
+        // If panel is set NOT to persist across tabs, hide it
+        if (!settings.value.keepPanelAliveAcrossTabs && _sidePanelState.value.mode != SidePanelDisplayMode.HIDDEN) {
+            _sidePanelState.update { it.copy(mode = SidePanelDisplayMode.MINIMIZED_FLOATING) }
+        }
+    }
+
+    fun closeTab(tabId: String) {
+        val target = _tabs.value.firstOrNull { it.id == tabId } ?: return
+        if (!target.isPrivate && !target.isHomepage) {
+            _recentlyClosed.update { (listOf(RecentlyClosedTab(target.url, target.title)) + it).take(15) }
+        }
+        engineManager.destroyTab(tabId)
+        val remaining = _tabs.value.filterNot { it.id == tabId }
+        if (remaining.isEmpty()) {
+            val fresh = BrowserTab(id = newTabId(), isPrivate = false)
+            _tabs.value = listOf(fresh)
+            _activeTabId.value = fresh.id
+        } else {
+            _tabs.value = remaining
+            if (_activeTabId.value == tabId) {
+                _activeTabId.value = remaining.last().id
+            }
+        }
+        if (target.isPrivate && _tabs.value.none { it.isPrivate } && settings.value.autoClearPrivateOnExit) {
+            engineManager.clearPrivateSessionData()
+        }
+        persistSession()
+    }
+
+    fun closeOtherTabs(keepTabId: String) {
+        val toClose = _tabs.value.filter { it.id != keepTabId && !it.isPinned }
+        toClose.forEach { tab ->
+            if (!tab.isPrivate && !tab.isHomepage) {
+                _recentlyClosed.update { (listOf(RecentlyClosedTab(tab.url, tab.title)) + it).take(15) }
+            }
+            engineManager.destroyTab(tab.id)
+        }
+        _tabs.update { list -> list.filter { it.id == keepTabId || it.isPinned } }
+        _activeTabId.value = keepTabId
+        persistSession()
+    }
+
+    fun duplicateTab(tabId: String) {
+        val src = _tabs.value.firstOrNull { it.id == tabId } ?: return
+        createNewTab(url = src.url, isPrivate = src.isPrivate, groupId = src.groupId, switchTo = true)
+    }
+
+    fun togglePinTab(tabId: String) {
+        _tabs.update { list ->
+            list.map { if (it.id == tabId) it.copy(isPinned = !it.isPinned) else it }
+                .sortedByDescending { it.isPinned }
+        }
+        persistSession()
+    }
+
+    fun reopenLastClosedTab() {
+        val last = _recentlyClosed.value.firstOrNull() ?: return
+        _recentlyClosed.update { it.drop(1) }
+        createNewTab(url = last.url, isPrivate = false, switchTo = true)
+    }
+
+    fun createTabGroup(name: String, color: TabGroupColor, initialTabId: String? = null) {
+        val group = TabGroup(id = "grp_${UUID.randomUUID().toString().take(8)}", name = name.trim().ifBlank { "Group" }, color = color)
+        _tabGroups.update { it + group }
+        if (initialTabId != null) {
+            assignTabToGroup(initialTabId, group.id)
+        }
+    }
+
+    fun assignTabToGroup(tabId: String, groupId: String?) {
+        _tabs.update { list -> list.map { if (it.id == tabId) it.copy(groupId = groupId) else it } }
+        persistSession()
+    }
+
+    fun toggleGroupCollapsed(groupId: String) {
+        _tabGroups.update { list -> list.map { if (it.id == groupId) it.copy(isCollapsed = !it.isCollapsed) else it } }
+    }
+
+    fun toggleDesktopSiteForActiveTab() {
+        val tab = activeTab()
+        val next = !tab.isDesktopMode
+        _tabs.update { list -> list.map { if (it.id == tab.id) it.copy(isDesktopMode = next) else it } }
+        engineManager.applySettingsToAll(
+            desktopByTabId = _tabs.value.associate { it.id to it.isDesktopMode },
+            privateByTabId = _tabs.value.associate { it.id to it.isPrivate }
+        )
+        if (!tab.isHomepage) engineManager.reload(tab.id)
+        showToast(if (next) "Desktop site enabled" else "Mobile site enabled")
+    }
+
+    fun openReaderMode() {
+        val tab = activeTab()
+        if (tab.isHomepage) {
+            showToast("Open an article webpage to use Reader Mode")
+            return
+        }
+        engineManager.extractReaderArticle(tab.id, tab.url) { article ->
+            if (article != null) {
+                _readerArticle.value = article
+            } else {
+                showToast("No readable article text found on this page")
+            }
+        }
+    }
+
+    fun closeReaderMode() {
+        _readerArticle.value = null
+    }
+
+    fun toggleFindBar(show: Boolean) {
+        _findBarVisible.value = show
+        if (!show) {
+            engineManager.clearFind(activeTab().id)
+        }
+    }
+
+    fun performFindInPage(query: String) {
+        engineManager.findInPage(activeTab().id, query)
+    }
+
+    fun findNext(forward: Boolean) {
+        engineManager.findNext(activeTab().id, forward)
+    }
+
+    fun translateActivePage() {
+        val tab = activeTab()
+        if (tab.isHomepage) return
+        val translateUrl = "https://translate.google.com/translate?sl=auto&tl=en&u=${Uri.encode(tab.url)}"
+        navigateActiveTab(translateUrl)
+    }
+
+    fun openQrDialogForActivePage() {
+        val tab = activeTab()
+        if (!tab.isHomepage) {
+            _qrDialogUrl.value = tab.url
+        } else {
+            showToast("Open a webpage to generate a QR code")
+        }
+    }
+
+    fun dismissQrDialog() {
+        _qrDialogUrl.value = null
+    }
+
+    fun setOverlay(screen: OverlayScreen) {
+        _overlayScreen.value = screen
+    }
+
+    // --- Shortcuts ---
+    fun addOrUpdateShortcut(id: Long = 0L, title: String, url: String, category: String = "Custom") {
+        val cleanUrl = if (url.startsWith("http://") || url.startsWith("https://")) url else "https://$url"
+        viewModelScope.launch(Dispatchers.IO) {
+            db.shortcutDao().insert(ShortcutEntity(id = id, title = title.trim(), url = cleanUrl.trim(), category = category))
+        }
+    }
+
+    fun deleteShortcut(id: Long) {
+        viewModelScope.launch(Dispatchers.IO) { db.shortcutDao().deleteById(id) }
+    }
+
+    // --- Bookmarks ---
+    fun toggleBookmarkActivePage() {
+        val tab = activeTab()
+        if (tab.isHomepage) {
+            showToast("Cannot bookmark the homepage")
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            val existing = db.bookmarkDao().findByUrl(tab.url)
+            if (existing != null) {
+                db.bookmarkDao().deleteById(existing.id)
+                showToast("Bookmark removed")
+            } else {
+                db.bookmarkDao().insert(BookmarkEntity(title = tab.title, url = tab.url, folder = "General"))
+                showToast("Bookmarked ${tab.title.take(28)}")
+            }
+        }
+    }
+
+    fun addBookmark(title: String, url: String, folder: String) {
+        val cleanUrl = if (url.startsWith("http://") || url.startsWith("https://")) url else "https://$url"
+        viewModelScope.launch(Dispatchers.IO) {
+            db.bookmarkDao().insert(BookmarkEntity(title = title.trim(), url = cleanUrl.trim(), folder = folder.trim().ifBlank { "General" }))
+        }
+    }
+
+    fun deleteBookmark(id: Long) {
+        viewModelScope.launch(Dispatchers.IO) { db.bookmarkDao().deleteById(id) }
+    }
+
+    fun exportBookmarksJson(): String {
+        val arr = JSONArray()
+        bookmarks.value.forEach { b ->
+            arr.put(JSONObject().apply {
+                put("title", b.title)
+                put("url", b.url)
+                put("folder", b.folder)
+            })
+        }
+        return JSONObject().put("helix_bookmarks", arr).toString(2)
+    }
+
+    fun importBookmarksJson(rawJson: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val imported = runCatching {
+                val root = JSONObject(rawJson)
+                val arr = root.optJSONArray("helix_bookmarks") ?: JSONArray()
+                List(arr.length()) { idx ->
+                    val o = arr.getJSONObject(idx)
+                    BookmarkEntity(
+                        title = o.optString("title", "Bookmark"),
+                        url = o.optString("url", ""),
+                        folder = o.optString("folder", "Imported")
+                    )
+                }.filter { it.url.isNotBlank() }
+            }.getOrDefault(emptyList())
+
+            if (imported.isNotEmpty()) {
+                db.bookmarkDao().insertAll(imported)
+                showToast("Imported ${imported.size} bookmarks")
+            } else {
+                showToast("No valid bookmarks found in file")
+            }
+        }
+    }
+
+    // --- History ---
+    fun deleteHistoryItem(id: Long) {
+        viewModelScope.launch(Dispatchers.IO) { db.historyDao().deleteById(id) }
+    }
+
+    fun clearHistory() {
+        viewModelScope.launch(Dispatchers.IO) { db.historyDao().clearAll() }
+    }
+
+    // --- Downloads ---
+    private fun enqueueNativeDownload(url: String, contentDisposition: String, mimeType: String, contentLength: Long) {
+        val context = getApplication<Application>()
+        val fileName = URLUtil.guessFileName(url, contentDisposition, mimeType)
+        viewModelScope.launch(Dispatchers.IO) {
+            val sysId = runCatching {
+                val dm = context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
+                val req = DownloadManager.Request(Uri.parse(url)).apply {
+                    setTitle(fileName)
+                    setDescription("Downloading via Helix Browser")
+                    setMimeType(mimeType)
+                    setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+                    setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, fileName)
+                }
+                dm.enqueue(req)
+            }.getOrDefault(-1L)
+
+            db.downloadDao().insert(
+                DownloadEntity(
+                    systemDownloadId = sysId,
+                    fileName = fileName,
+                    url = url,
+                    mimeType = mimeType.ifBlank { "application/octet-stream" },
+                    status = if (sysId > 0) "Queued in Android Downloads" else "Saved Link",
+                    bytesTotal = contentLength.coerceAtLeast(0L)
+                )
+            )
+            showToast("Downloading $fileName")
+        }
+    }
+
+    fun deleteDownloadRecord(id: Long) {
+        viewModelScope.launch(Dispatchers.IO) { db.downloadDao().deleteById(id) }
+    }
+
+    fun clearDownloads() {
+        viewModelScope.launch(Dispatchers.IO) { db.downloadDao().clearAll() }
+    }
+
+    // --- Adblock & Privacy ---
+    fun addAdBlockRule(pattern: String, isAllowlist: Boolean) {
+        val clean = pattern.trim().lowercase()
+        if (clean.isBlank()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            db.adBlockRuleDao().insert(AdBlockRuleEntity(pattern = clean, isAllowlist = isAllowlist))
+        }
+    }
+
+    fun deleteAdBlockRule(id: Long) {
+        viewModelScope.launch(Dispatchers.IO) { db.adBlockRuleDao().deleteById(id) }
+    }
+
+    fun toggleAllowlistForHost(host: String) {
+        val clean = host.trim().lowercase().removePrefix("www.")
+        if (clean.isBlank()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            if (adBlockEngine.isHostAllowlisted(clean)) {
+                db.adBlockRuleDao().removeAllowlistHost(clean)
+                showToast("Helix Shield re-enabled on $clean")
+            } else {
+                db.adBlockRuleDao().insert(AdBlockRuleEntity(pattern = clean, isAllowlist = true))
+                showToast("Shield paused on $clean")
+            }
+        }
+    }
+
+    fun clearBrowsingData(history: Boolean, cookies: Boolean, cache: Boolean, storage: Boolean) {
+        viewModelScope.launch(Dispatchers.IO) {
+            if (history) db.historyDao().clearAll()
+        }
+        engineManager.clearAllWebData(clearCookies = cookies, clearCache = cache, clearStorage = storage)
+        if (history) adBlockEngine.resetStats()
+        showToast("Selected browsing data cleared")
+    }
+
+    // --- Extensions & Mobile Side Panel ---
+    fun installExtensionPackage(uri: Uri) {
+        viewModelScope.launch {
+            when (val res = crxParser.installFromUri(uri)) {
+                is ExtensionInstallResult.Success -> {
+                    db.installedExtensionDao().upsert(res.entity)
+                    showToast("Installed ${res.entity.name} v${res.entity.version}")
+                }
+                is ExtensionInstallResult.Error -> {
+                    showToast(res.message)
+                }
+            }
+        }
+    }
+
+    fun setExtensionEnabled(id: String, enabled: Boolean) {
+        viewModelScope.launch(Dispatchers.IO) { db.installedExtensionDao().setEnabled(id, enabled) }
+    }
+
+    fun setExtensionAllSites(id: String, allow: Boolean) {
+        viewModelScope.launch(Dispatchers.IO) { db.installedExtensionDao().setAllowOnAllSites(id, allow) }
+    }
+
+    fun uninstallExtension(record: ExtensionRecord) {
+        viewModelScope.launch(Dispatchers.IO) {
+            db.installedExtensionDao().deleteById(record.entity.id)
+            crxParser.deleteExtensionFiles(record.entity.installDir)
+            if (_sidePanelState.value.activeExtensionId == record.entity.id) {
+                _sidePanelState.value = SidePanelUiState()
+            }
+            showToast("Uninstalled ${record.entity.name}")
+        }
+    }
+
+    fun openExtensionSidePanel(record: ExtensionRecord? = null) {
+        if (record != null) {
+            val htmlRel = record.entity.sidePanelPath ?: record.entity.popupPath
+            val localFile = htmlRel?.let { File(record.entity.installDir, it) }?.takeIf { it.exists() }
+            _sidePanelState.value = SidePanelUiState(
+                mode = SidePanelDisplayMode.COMPACT_SHEET,
+                activeExtensionId = record.entity.id,
+                activeTitle = record.entity.name,
+                localHtmlPath = localFile?.absolutePath,
+                showDiagnostics = localFile == null
+            )
+            _overlayScreen.value = OverlayScreen.NONE
+        } else {
+            val current = _sidePanelState.value
+            val nextMode = when (current.mode) {
+                SidePanelDisplayMode.HIDDEN, SidePanelDisplayMode.MINIMIZED_FLOATING -> SidePanelDisplayMode.COMPACT_SHEET
+                else -> SidePanelDisplayMode.MINIMIZED_FLOATING
+            }
+            _sidePanelState.update { it.copy(mode = nextMode) }
+        }
+    }
+
+    fun setSidePanelMode(mode: SidePanelDisplayMode) {
+        _sidePanelState.update { it.copy(mode = mode) }
+    }
+
+    // --- Settings ---
+    fun updateSettings(transform: (BrowserSettings) -> BrowserSettings) {
+        viewModelScope.launch { prefsRepo.updateSettings(transform) }
+    }
+
+    fun resetSettings() {
+        viewModelScope.launch {
+            prefsRepo.resetToDefaults()
+            showToast("Settings restored to defaults")
+        }
+    }
+
+    suspend fun exportSettingsJson(): String = prefsRepo.exportSettingsJson()
+
+    fun importSettingsJson(json: String) {
+        viewModelScope.launch {
+            val ok = prefsRepo.importSettingsJson(json)
+            showToast(if (ok) "Settings imported" else "Invalid settings JSON file")
+        }
+    }
+
+    // --- Web Permissions ---
+    fun resolveWebPermission(granted: Boolean) {
+        val pending = _pendingPermission.value ?: return
+        _pendingPermission.value = null
+        pending.permissionRequest?.let { req ->
+            if (granted) req.grant(req.resources) else req.deny()
+        }
+        pending.geoCallback?.invoke(pending.origin, granted, false)
+    }
+
+    // --- Session Persistence ---
+    private fun persistSession() {
+        val normalTabs = _tabs.value.filterNot { it.isPrivate }
+        viewModelScope.launch(Dispatchers.IO) {
+            db.savedTabDao().clearAll()
+            db.savedTabDao().insertAll(
+                normalTabs.mapIndexed { idx, t ->
+                    SavedTabEntity(
+                        id = t.id,
+                        url = t.url,
+                        title = t.title,
+                        isPinned = t.isPinned,
+                        groupId = t.groupId,
+                        isDesktopMode = t.isDesktopMode,
+                        sortOrder = idx
+                    )
+                }
+            )
+        }
+    }
+
+    fun showToast(msg: String) {
+        _toastMessage.value = msg
+    }
+
+    fun clearToast() {
+        _toastMessage.value = null
+    }
+
+    private fun newTabId(): String = "tab_${UUID.randomUUID().toString().take(8)}"
+}

@@ -1,0 +1,6 @@
+{
+  "name": "Helix Browser",
+  "description": "An astronomy-inspired Android browser with built-in request-level ad blocking, multi-tab workspace, CRX/ZIP extension inspector, and mobile side panel architecture.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
