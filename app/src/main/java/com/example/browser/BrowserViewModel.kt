@@ -26,12 +26,6 @@ import com.example.data.model.SearchEnginePreset
 import com.example.data.model.StartupBehavior
 import com.example.data.model.TabGroup
 import com.example.data.model.TabGroupColor
-import com.example.extensions.CrxPackageParser
-import com.example.extensions.ExtensionInstallResult
-import com.example.extensions.ExtensionRecord
-import com.example.extensions.ExtensionRuntimeBridge
-import com.example.extensions.SidePanelDisplayMode
-import com.example.extensions.SidePanelUiState
 import com.example.privacy.AdBlockEngine
 import com.example.privacy.PrivacyShieldStats
 import kotlinx.coroutines.Dispatchers
@@ -54,9 +48,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     private val db = HelixDatabase.getInstance(application)
     private val prefsRepo = PreferencesRepository(application)
     val adBlockEngine = AdBlockEngine()
-    val extensionBridge = ExtensionRuntimeBridge(application)
-    private val crxParser = CrxPackageParser(application)
-    val engineManager = BrowserEngineManager(application, adBlockEngine, extensionBridge)
+    val engineManager = BrowserEngineManager(application, adBlockEngine)
 
     val settings: StateFlow<BrowserSettings> = prefsRepo.settingsFlow.stateIn(
         viewModelScope,
@@ -88,9 +80,11 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList()
     )
 
-    val installedExtensions: StateFlow<List<ExtensionRecord>> = db.installedExtensionDao().getAll()
-        .map { list -> list.map { ExtensionRecord.fromEntity(it) } }
-        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+    private val _addOns = MutableStateFlow<List<AddOnInfo>>(emptyList())
+    val addOns: StateFlow<List<AddOnInfo>> = _addOns.asStateFlow()
+
+    private val _addOnsLoading = MutableStateFlow(false)
+    val addOnsLoading: StateFlow<Boolean> = _addOnsLoading.asStateFlow()
 
     val siteSettings: StateFlow<List<SiteSettingEntity>> = db.siteSettingDao().getAll().stateIn(
         viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList()
@@ -113,8 +107,21 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     private val _overlayScreen = MutableStateFlow(OverlayScreen.NONE)
     val overlayScreen: StateFlow<OverlayScreen> = _overlayScreen.asStateFlow()
 
-    private val _sidePanelState = MutableStateFlow(SidePanelUiState())
-    val sidePanelState: StateFlow<SidePanelUiState> = _sidePanelState.asStateFlow()
+    private val _pendingPrompt = MutableStateFlow<PendingPrompt?>(null)
+    val pendingPrompt: StateFlow<PendingPrompt?> = _pendingPrompt.asStateFlow()
+
+    private val _fullscreen = MutableStateFlow(false)
+    val fullscreen: StateFlow<Boolean> = _fullscreen.asStateFlow()
+
+    data class ContextMenuRequest(
+        val tabId: String,
+        val linkUri: String?,
+        val srcUri: String?,
+        val linkText: String?
+    )
+
+    private val _contextMenu = MutableStateFlow<ContextMenuRequest?>(null)
+    val contextMenu: StateFlow<ContextMenuRequest?> = _contextMenu.asStateFlow()
 
     private val _readerArticle = MutableStateFlow<ReaderArticle?>(null)
     val readerArticle: StateFlow<ReaderArticle?> = _readerArticle.asStateFlow()
@@ -198,6 +205,37 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         engineManager.onFindMatchesUpdated = { activeOrdinal, totalMatches ->
             _findMatchInfo.value = activeOrdinal to totalMatches
         }
+
+        engineManager.onNewTabRequested = { url, isPrivate ->
+            createNewTab(url = url, isPrivate = isPrivate, switchTo = true)
+        }
+
+        engineManager.onToast = { msg -> showToast(msg) }
+
+        engineManager.onPromptRequested = { prompt -> _pendingPrompt.value = prompt }
+
+        engineManager.onFullscreenChanged = { full -> _fullscreen.value = full }
+
+        engineManager.onContextMenu = { tabId, linkUri, srcUri, linkText ->
+            if (linkUri != null || srcUri != null) {
+                _contextMenu.value = ContextMenuRequest(tabId, linkUri, srcUri, linkText)
+            }
+        }
+    }
+
+    fun dismissContextMenu() {
+        _contextMenu.value = null
+    }
+
+    fun resolvePrompt(confirm: Boolean, value: String? = null) {
+        val prompt = _pendingPrompt.value ?: return
+        _pendingPrompt.value = null
+        if (confirm) prompt.onConfirm(value) else prompt.onDismiss()
+    }
+
+    fun exitFullscreen() {
+        engineManager.exitFullscreen(activeTab().id)
+        _fullscreen.value = false
     }
 
     private fun initializeLocalState() {
@@ -242,10 +280,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             }
         }
 
-        viewModelScope.launch {
-            installedExtensions.collect { exts ->
-                engineManager.activeExtensions = exts
-            }
+        viewModelScope.launch(Dispatchers.IO) {
+            engineManager.warmUp()
         }
     }
 
@@ -317,10 +353,6 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         _readerArticle.value = null
         _findBarVisible.value = false
         engineManager.pauseInactiveTabs(tabId)
-        // If panel is set NOT to persist across tabs, hide it
-        if (!settings.value.keepPanelAliveAcrossTabs && _sidePanelState.value.mode != SidePanelDisplayMode.HIDDEN) {
-            _sidePanelState.update { it.copy(mode = SidePanelDisplayMode.MINIMIZED_FLOATING) }
-        }
     }
 
     fun closeTab(tabId: String) {
@@ -444,8 +476,10 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     fun translateActivePage() {
         val tab = activeTab()
         if (tab.isHomepage) return
-        val translateUrl = "https://translate.google.com/translate?sl=auto&tl=en&u=${Uri.encode(tab.url)}"
-        navigateActiveTab(translateUrl)
+        val lang = java.util.Locale.getDefault().language.ifBlank { "en" }
+        val translateUrl =
+            "https://translate.google.com/translate?sl=auto&tl=$lang&u=${Uri.encode(tab.url)}"
+        createNewTab(url = translateUrl, isPrivate = tab.isPrivate, switchTo = true)
     }
 
     fun openQrDialogForActivePage() {
@@ -556,6 +590,22 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     private fun enqueueNativeDownload(url: String, contentDisposition: String, mimeType: String, contentLength: Long) {
         val context = getApplication<Application>()
         val fileName = URLUtil.guessFileName(url, contentDisposition, mimeType)
+        if (url.startsWith("file://")) {
+            viewModelScope.launch(Dispatchers.IO) {
+                db.downloadDao().insert(
+                    DownloadEntity(
+                        systemDownloadId = -1L,
+                        fileName = fileName,
+                        url = url,
+                        mimeType = mimeType.ifBlank { "application/octet-stream" },
+                        status = "Downloaded",
+                        bytesTotal = contentLength.coerceAtLeast(0L)
+                    )
+                )
+                showToast("Downloaded $fileName")
+            }
+            return
+        }
         viewModelScope.launch(Dispatchers.IO) {
             val sysId = runCatching {
                 val dm = context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
@@ -627,64 +677,42 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         showToast("Selected browsing data cleared")
     }
 
-    // --- Extensions & Mobile Side Panel ---
-    fun installExtensionPackage(uri: Uri) {
-        viewModelScope.launch {
-            when (val res = crxParser.installFromUri(uri)) {
-                is ExtensionInstallResult.Success -> {
-                    db.installedExtensionDao().upsert(res.entity)
-                    showToast("Installed ${res.entity.name} v${res.entity.version}")
-                }
-                is ExtensionInstallResult.Error -> {
-                    showToast(res.message)
-                }
-            }
+    // --- Firefox Add-ons (real WebExtensions via GeckoView) ---
+    fun refreshAddOns() {
+        _addOnsLoading.value = true
+        engineManager.listAddOns { list ->
+            _addOns.value = list
+            _addOnsLoading.value = false
         }
     }
 
-    fun setExtensionEnabled(id: String, enabled: Boolean) {
-        viewModelScope.launch(Dispatchers.IO) { db.installedExtensionDao().setEnabled(id, enabled) }
-    }
-
-    fun setExtensionAllSites(id: String, allow: Boolean) {
-        viewModelScope.launch(Dispatchers.IO) { db.installedExtensionDao().setAllowOnAllSites(id, allow) }
-    }
-
-    fun uninstallExtension(record: ExtensionRecord) {
-        viewModelScope.launch(Dispatchers.IO) {
-            db.installedExtensionDao().deleteById(record.entity.id)
-            crxParser.deleteExtensionFiles(record.entity.installDir)
-            if (_sidePanelState.value.activeExtensionId == record.entity.id) {
-                _sidePanelState.value = SidePanelUiState()
-            }
-            showToast("Uninstalled ${record.entity.name}")
+    fun installAddOnFromUrl(url: String) {
+        val clean = url.trim()
+        if (!clean.startsWith("https://")) {
+            showToast("Paste an https add-on (.xpi) link from addons.mozilla.org")
+            return
+        }
+        _addOnsLoading.value = true
+        engineManager.installAddOn(clean) { ok, message ->
+            showToast(message)
+            _addOnsLoading.value = false
+            if (ok) refreshAddOns()
         }
     }
 
-    fun openExtensionSidePanel(record: ExtensionRecord? = null) {
-        if (record != null) {
-            val htmlRel = record.entity.sidePanelPath ?: record.entity.popupPath
-            val localFile = htmlRel?.let { File(record.entity.installDir, it) }?.takeIf { it.exists() }
-            _sidePanelState.value = SidePanelUiState(
-                mode = SidePanelDisplayMode.COMPACT_SHEET,
-                activeExtensionId = record.entity.id,
-                activeTitle = record.entity.name,
-                localHtmlPath = localFile?.absolutePath,
-                showDiagnostics = localFile == null
-            )
-            _overlayScreen.value = OverlayScreen.NONE
-        } else {
-            val current = _sidePanelState.value
-            val nextMode = when (current.mode) {
-                SidePanelDisplayMode.HIDDEN, SidePanelDisplayMode.MINIMIZED_FLOATING -> SidePanelDisplayMode.COMPACT_SHEET
-                else -> SidePanelDisplayMode.MINIMIZED_FLOATING
-            }
-            _sidePanelState.update { it.copy(mode = nextMode) }
-        }
+    fun installUBlockOrigin() {
+        installAddOnFromUrl(UBLOCK_ORIGIN_XPI_URL)
     }
 
-    fun setSidePanelMode(mode: SidePanelDisplayMode) {
-        _sidePanelState.update { it.copy(mode = mode) }
+    fun setAddOnEnabled(id: String, enabled: Boolean) {
+        engineManager.setAddOnEnabled(id, enabled) { refreshAddOns() }
+    }
+
+    fun uninstallAddOn(id: String) {
+        engineManager.uninstallAddOn(id) {
+            showToast("Add-on removed")
+            refreshAddOns()
+        }
     }
 
     // --- Settings ---
@@ -712,10 +740,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     fun resolveWebPermission(granted: Boolean) {
         val pending = _pendingPermission.value ?: return
         _pendingPermission.value = null
-        pending.permissionRequest?.let { req ->
-            if (granted) req.grant(req.resources) else req.deny()
-        }
-        pending.geoCallback?.invoke(pending.origin, granted, false)
+        pending.onResult(granted)
     }
 
     // --- Session Persistence ---
@@ -748,4 +773,11 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     }
 
     private fun newTabId(): String = "tab_${UUID.randomUUID().toString().take(8)}"
+
+    companion object {
+        // uBlock Origin on Mozilla Add-ons (AMO), the recommended Firefox build.
+        const val UBLOCK_ORIGIN_XPI_URL =
+            "https://addons.mozilla.org/firefox/downloads/latest/ublock-origin/latest.xpi"
+        const val AMO_URL = "https://addons.mozilla.org/android/"
+    }
 }

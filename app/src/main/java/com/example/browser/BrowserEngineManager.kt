@@ -1,481 +1,1113 @@
 package com.example.browser
 
-import android.annotation.SuppressLint
 import android.content.Context
-import android.graphics.Bitmap
+import android.content.Intent
 import android.net.Uri
-import android.os.Build
-import android.view.View
-import android.webkit.CookieManager
-import android.webkit.GeolocationPermissions
-import android.webkit.PermissionRequest
 import android.webkit.URLUtil
-import android.webkit.WebChromeClient
-import android.webkit.WebResourceRequest
-import android.webkit.WebResourceResponse
-import android.webkit.WebSettings
-import android.webkit.WebStorage
-import android.webkit.WebView
-import android.webkit.WebViewClient
 import com.example.BuildConfig
 import com.example.data.model.BrowserSettings
+import com.example.data.model.DohProvider
 import com.example.data.model.ReaderArticle
 import com.example.data.model.RuntimeEngineInfo
-import com.example.extensions.ExtensionRecord
-import com.example.extensions.ExtensionRuntimeBridge
 import com.example.privacy.AdBlockEngine
-import org.json.JSONArray
-import org.json.JSONObject
-import java.io.ByteArrayInputStream
+import org.mozilla.geckoview.AllowOrDeny
+import org.mozilla.geckoview.ContentBlocking
+import org.mozilla.geckoview.GeckoPreferenceController
+import org.mozilla.geckoview.GeckoResult
+import org.mozilla.geckoview.GeckoRuntime
+import org.mozilla.geckoview.GeckoRuntimeSettings
+import org.mozilla.geckoview.GeckoSession
+import org.mozilla.geckoview.GeckoSessionSettings
+import org.mozilla.geckoview.GeckoView
+import org.mozilla.geckoview.PageExtractionController
+import org.mozilla.geckoview.StorageController
+import org.mozilla.geckoview.WebExtension
+import org.mozilla.geckoview.WebRequestError
+import java.io.File
+import java.net.URLEncoder
 import java.util.concurrent.ConcurrentHashMap
 
+/** A web permission (camera, mic, location, notifications) awaiting the user's answer. */
 data class PendingWebPermission(
     val tabId: String,
     val origin: String,
     val resources: List<String>,
-    val permissionRequest: PermissionRequest? = null,
-    val geoCallback: GeolocationPermissions.Callback? = null
+    val onResult: (Boolean) -> Unit
+)
+
+/** A page prompt (alert, confirm, text, choice, auth, date, color) awaiting the user. */
+data class PendingPrompt(
+    val title: String,
+    val message: String,
+    val kind: Kind,
+    val options: List<String> = emptyList(),
+    val defaultValue: String = "",
+    val onConfirm: (String?) -> Unit,
+    val onDismiss: () -> Unit
+) {
+    enum class Kind { ALERT, CONFIRM, TEXT, CHOICE, AUTH, DATE_TIME, COLOR, BEFORE_UNLOAD }
+}
+
+data class AddOnInfo(
+    val id: String,
+    val name: String,
+    val version: String,
+    val description: String,
+    val enabled: Boolean,
+    val optionsPageUrl: String?,
+    val homepageUrl: String?
 )
 
 /**
- * Manages live WebView instances per tab with pre-fetch request blocking,
- * content-script bridge injection, Reader Mode extraction, Find-in-Page,
- * fullscreen video callbacks, and native DownloadManager hooks.
+ * GeckoView engine: one GeckoRuntime for the app, one GeckoSession per tab.
+ * Private tabs use Gecko private mode, so cookies and site data are fully
+ * isolated from normal tabs. Tracking protection, HTTPS-Only mode and
+ * DNS-over-HTTPS are applied from [BrowserSettings].
  */
 class BrowserEngineManager(
     private val appContext: Context,
-    private val adBlockEngine: AdBlockEngine,
-    private val extensionBridge: ExtensionRuntimeBridge
+    private val adBlockEngine: AdBlockEngine
 ) {
-    private val webViews = ConcurrentHashMap<String, WebView>()
-    private val tabCurrentHost = ConcurrentHashMap<String, String>()
-    private var defaultMobileUa: String = ""
+    private class TabState(
+        val session: GeckoSession,
+        val isPrivate: Boolean,
+        var isDesktopMode: Boolean
+    ) {
+        var url: String = ""
+        var title: String = ""
+        var isLoading: Boolean = false
+        var progress: Int = 0
+        var canBack: Boolean = false
+        var canForward: Boolean = false
+        var loadedOnce: Boolean = false
+        var view: GeckoView? = null
+    }
+
+    private val tabs = ConcurrentHashMap<String, TabState>()
+    private val sessionToTabId = ConcurrentHashMap<GeckoSession, String>()
 
     @Volatile
     var currentSettings: BrowserSettings = BrowserSettings()
 
     @Volatile
-    var activeExtensions: List<ExtensionRecord> = emptyList()
+    private var runtime: GeckoRuntime? = null
 
     var onTabStateChanged: ((tabId: String, url: String, title: String, isLoading: Boolean, progress: Int, canBack: Boolean, canForward: Boolean) -> Unit)? = null
     var onPageVisited: ((tabId: String, url: String, title: String, isPrivate: Boolean) -> Unit)? = null
     var onRequestBlocked: ((tabId: String) -> Unit)? = null
     var onDownloadRequested: ((url: String, userAgent: String, contentDisposition: String, mimeType: String, contentLength: Long) -> Unit)? = null
     var onPermissionRequested: ((PendingWebPermission) -> Unit)? = null
-    var onFullscreenChanged: ((View?, WebChromeClient.CustomViewCallback?) -> Unit)? = null
+    var onFullscreenChanged: ((Boolean) -> Unit)? = null
     var onFindMatchesUpdated: ((activeOrdinal: Int, totalMatches: Int) -> Unit)? = null
+    var onNewTabRequested: ((url: String, isPrivate: Boolean) -> Unit)? = null
+    var onToast: ((String) -> Unit)? = null
+    var onPromptRequested: ((PendingPrompt) -> Unit)? = null
+    var onFilePromptRequested: ((mimeTypes: Array<String>, multiple: Boolean, result: (List<Uri>) -> Unit) -> Unit)? = null
+    var onContextMenu: ((tabId: String, linkUri: String?, srcUri: String?, linkText: String?) -> Unit)? = null
 
-    @SuppressLint("SetJavaScriptEnabled")
-    fun getOrCreateWebView(
+    // ------------------------------------------------------------ runtime
+
+    fun runtime(): GeckoRuntime {
+        runtime?.let { return it }
+        synchronized(this) {
+            runtime?.let { return it }
+            val created = GeckoRuntime.create(appContext, buildRuntimeSettings(currentSettings))
+            runtime = created
+            applyGeckoPrefs(currentSettings)
+            return created
+        }
+    }
+
+    /** Warm the engine early so the first page feels instant. Safe to call repeatedly. */
+    fun warmUp() {
+        runCatching { runtime().warmUp() }
+    }
+
+    private fun buildRuntimeSettings(s: BrowserSettings): GeckoRuntimeSettings {
+        val cb = ContentBlocking.Settings.Builder()
+            .antiTracking(
+                if (s.trackerBlockEnabled) ContentBlocking.AntiTracking.STRICT
+                else ContentBlocking.AntiTracking.NONE
+            )
+            .enhancedTrackingProtectionLevel(
+                if (s.trackerBlockEnabled) ContentBlocking.EtpLevel.STRICT
+                else ContentBlocking.EtpLevel.DEFAULT
+            )
+            .cookieBehavior(
+                if (s.blockThirdPartyCookies) {
+                    ContentBlocking.CookieBehavior.ACCEPT_FIRST_PARTY_AND_ISOLATE_OTHERS
+                } else {
+                    ContentBlocking.CookieBehavior.ACCEPT_ALL
+                }
+            )
+            .cookieBehaviorPrivateMode(ContentBlocking.CookieBehavior.ACCEPT_FIRST_PARTY_AND_ISOLATE_OTHERS)
+            .safeBrowsing(
+                if (s.malwareBlockEnabled) ContentBlocking.SafeBrowsing.DEFAULT
+                else ContentBlocking.SafeBrowsing.NONE
+            )
+            .strictSocialTrackingProtection(s.trackerBlockEnabled)
+            .queryParameterStrippingEnabled(s.trackerBlockEnabled)
+            .queryParameterStrippingPrivateBrowsingEnabled(true)
+            .build()
+
+        val builder = GeckoRuntimeSettings.Builder()
+            .contentBlocking(cb)
+            .javaScriptEnabled(s.javascriptEnabled)
+            .globalPrivacyControlEnabled(s.doNotTrackEnabled)
+            .allowInsecureConnections(
+                if (s.httpsFirstEnabled) GeckoRuntimeSettings.HTTPS_ONLY
+                else GeckoRuntimeSettings.ALLOW_ALL
+            )
+            .fontSizeFactor(s.textScalePercent.coerceIn(75, 200) / 100f)
+            .automaticFontSizeAdjustment(false)
+            .extensionsProcessEnabled(true)
+            .extensionsWebAPIEnabled(true)
+            .loginAutofillEnabled(true)
+            .fissionEnabled(true)
+
+        val dohUri = resolveDohUri(s)
+        if (dohUri != null) {
+            builder.trustedRecursiveResolverMode(GeckoRuntimeSettings.TRR_MODE_FIRST)
+            builder.trustedRecursiveResolverUri(dohUri)
+            builder.defaultRecursiveResolverUri(dohUri)
+        } else {
+            builder.trustedRecursiveResolverMode(GeckoRuntimeSettings.TRR_MODE_OFF)
+        }
+        return builder.build()
+    }
+
+    private fun resolveDohUri(s: BrowserSettings): String? = when (s.dohProvider) {
+        DohProvider.OFF -> null
+        DohProvider.CUSTOM -> s.dohCustomUrl.trim().takeIf { it.startsWith("https://") }
+        else -> s.dohProvider.uri
+    }
+
+    /** Re-apply settings to the live runtime and every open session. */
+    fun applySettingsToAll(desktopByTabId: Map<String, Boolean>, privateByTabId: Map<String, Boolean>) {
+        val s = currentSettings
+        runtime?.let { rt ->
+            runCatching {
+                val cb = rt.settings.contentBlocking
+                cb.setAntiTracking(
+                    if (s.trackerBlockEnabled) ContentBlocking.AntiTracking.STRICT
+                    else ContentBlocking.AntiTracking.NONE
+                )
+                cb.setEnhancedTrackingProtectionLevel(
+                    if (s.trackerBlockEnabled) ContentBlocking.EtpLevel.STRICT
+                    else ContentBlocking.EtpLevel.DEFAULT
+                )
+                cb.setCookieBehavior(
+                    if (s.blockThirdPartyCookies) {
+                        ContentBlocking.CookieBehavior.ACCEPT_FIRST_PARTY_AND_ISOLATE_OTHERS
+                    } else {
+                        ContentBlocking.CookieBehavior.ACCEPT_ALL
+                    }
+                )
+                cb.setSafeBrowsing(
+                    if (s.malwareBlockEnabled) ContentBlocking.SafeBrowsing.DEFAULT
+                    else ContentBlocking.SafeBrowsing.NONE
+                )
+                rt.settings.setJavaScriptEnabled(s.javascriptEnabled)
+                rt.settings.setGlobalPrivacyControl(s.doNotTrackEnabled)
+                rt.settings.setAllowInsecureConnections(
+                    if (s.httpsFirstEnabled) GeckoRuntimeSettings.HTTPS_ONLY
+                    else GeckoRuntimeSettings.ALLOW_ALL
+                )
+                rt.settings.setFontSizeFactor(s.textScalePercent.coerceIn(75, 200) / 100f)
+                val dohUri = resolveDohUri(s)
+                if (dohUri != null) {
+                    rt.settings.setTrustedRecursiveResolverUri(dohUri)
+                    rt.settings.setDefaultRecursiveResolverUri(dohUri)
+                    rt.settings.setTrustedRecursiveResolverMode(GeckoRuntimeSettings.TRR_MODE_FIRST)
+                } else {
+                    rt.settings.setTrustedRecursiveResolverMode(GeckoRuntimeSettings.TRR_MODE_OFF)
+                }
+            }
+            applyGeckoPrefs(s)
+        }
+        tabs.forEach { (tabId, state) ->
+            state.isDesktopMode = desktopByTabId[tabId] ?: state.isDesktopMode
+            applySessionSettings(state)
+        }
+    }
+
+    private fun applyGeckoPrefs(s: BrowserSettings) {
+        val branch = GeckoPreferenceController.PREF_BRANCH_USER
+        fun boolPref(name: String, value: Boolean) {
+            runCatching { GeckoPreferenceController.setGeckoPref(name, value, branch) }
+        }
+        fun intPref(name: String, value: Int) {
+            runCatching { GeckoPreferenceController.setGeckoPref(name, value, branch) }
+        }
+        // Encrypted Client Hello: hides the site name from the network (anti SNI blocking).
+        boolPref("network.dns.echconfig.enabled", true)
+        boolPref("network.dns.http3_echconfig.enabled", true)
+        // Back/forward cache for instant back navigation.
+        boolPref("browser.sessionhistory.max_total_viewers", true)
+        intPref("browser.sessionhistory.max_total_viewers", 4)
+        // Fingerprinting resistance and referrer trimming.
+        boolPref("privacy.resistFingerprinting", s.fingerprintingHardening)
+        boolPref("privacy.resistFingerprinting.pbmode", true)
+        intPref("network.http.referer.trimmingPolicy", 2)
+        intPref("network.http.referer.XOriginTrimmingPolicy", 2)
+        // Autoplay with sound off by default (0 allow, 1 block audible, 5 block all).
+        intPref("media.autoplay.default", 1)
+        // Do Not Track header follows the same toggle as Global Privacy Control.
+        boolPref("privacy.donottrackheader.enabled", s.doNotTrackEnabled)
+        // WebRTC: do not expose local IPs by default.
+        boolPref("media.peerconnection.ice.default_address_only", true)
+        boolPref("media.peerconnection.ice.no_host", s.blockWebRtcMediaAuto)
+    }
+
+    // ------------------------------------------------------------ tabs
+
+    fun getOrCreateView(
         context: Context,
         tabId: String,
         isPrivate: Boolean,
         isDesktopMode: Boolean
-    ): WebView {
-        webViews[tabId]?.let { existing ->
-            applySettingsToWebView(existing, isPrivate, isDesktopMode)
-            return existing
-        }
-
-        val webView = WebView(context).apply {
-            if (defaultMobileUa.isBlank()) {
-                defaultMobileUa = settings.userAgentString
-            }
-            addJavascriptInterface(extensionBridge.createJsInterface(), "HelixExtBridge")
-            setFindListener { activeMatchOrdinal, numberOfMatches, _ ->
-                onFindMatchesUpdated?.invoke(activeMatchOrdinal, numberOfMatches)
-            }
-            setDownloadListener { url, userAgent, contentDisposition, mimeType, contentLength ->
-                onDownloadRequested?.invoke(url, userAgent, contentDisposition, mimeType, contentLength)
-            }
-            webViewClient = createWebViewClient(tabId, isPrivate)
-            webChromeClient = createWebChromeClient(tabId)
-        }
-        applySettingsToWebView(webView, isPrivate, isDesktopMode)
-        webViews[tabId] = webView
-        return webView
+    ): GeckoView {
+        val state = tabs.getOrPut(tabId) { createTabState(tabId, isPrivate, isDesktopMode) }
+        state.isDesktopMode = isDesktopMode
+        applySessionSettings(state)
+        val existing = state.view
+        if (existing != null && existing.context == context) return existing
+        val view = GeckoView(context)
+        view.setSession(state.session)
+        state.view = view
+        return view
     }
 
-    @SuppressLint("SetJavaScriptEnabled")
-    fun applySettingsToWebView(webView: WebView, isPrivate: Boolean, isDesktopMode: Boolean) {
-        val s = currentSettings
-        val cookieManager = CookieManager.getInstance()
-        cookieManager.setAcceptCookie(!isPrivate)
-        cookieManager.setAcceptThirdPartyCookies(webView, !isPrivate && !s.blockThirdPartyCookies)
-
-        webView.settings.apply {
-            javaScriptEnabled = s.javascriptEnabled
-            domStorageEnabled = !isPrivate
-            databaseEnabled = !isPrivate
-            builtInZoomControls = true
-            displayZoomControls = false
-            useWideViewPort = true
-            loadWithOverviewMode = isDesktopMode
-            setSupportMultipleWindows(!s.blockPopups)
-            javaScriptCanOpenWindowsAutomatically = !s.blockPopups
-            mediaPlaybackRequiresUserGesture = false
-            textZoom = s.textScalePercent.coerceIn(75, 200)
-            cacheMode = if (isPrivate) WebSettings.LOAD_NO_CACHE else WebSettings.LOAD_DEFAULT
-            mixedContentMode = if (s.httpsFirstEnabled) {
-                WebSettings.MIXED_CONTENT_NEVER_ALLOW
-            } else {
-                WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-            }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                safeBrowsingEnabled = s.malwareBlockEnabled
-            }
-            userAgentString = resolveUserAgent(isDesktopMode, s.customUserAgent)
-        }
+    private fun createTabState(tabId: String, isPrivate: Boolean, isDesktopMode: Boolean): TabState {
+        val session = GeckoSession(
+            GeckoSessionSettings.Builder()
+                .usePrivateMode(isPrivate)
+                .useTrackingProtection(currentSettings.trackerBlockEnabled)
+                .allowJavascript(currentSettings.javascriptEnabled)
+                .suspendMediaWhenInactive(true)
+                .build()
+        )
+        val state = TabState(session, isPrivate, isDesktopMode)
+        sessionToTabId[session] = tabId
+        wireDelegates(tabId, state)
+        session.open(runtime())
+        return state
     }
 
-    fun applySettingsToAll(desktopByTabId: Map<String, Boolean>, privateByTabId: Map<String, Boolean>) {
-        webViews.forEach { (tabId, wv) ->
-            applySettingsToWebView(
-                wv,
-                isPrivate = privateByTabId[tabId] ?: false,
-                isDesktopMode = desktopByTabId[tabId] ?: false
-            )
-        }
-    }
+    fun hasLoaded(tabId: String): Boolean = tabs[tabId]?.loadedOnce == true
 
-    private fun resolveUserAgent(isDesktopMode: Boolean, customUa: String): String {
-        if (customUa.isNotBlank()) return customUa.trim()
-        val baseUa = defaultMobileUa.ifBlank {
-            runCatching { WebSettings.getDefaultUserAgent(appContext) }.getOrDefault("")
-        }
-        if (!isDesktopMode) return baseUa
-        // Derive desktop UA cleanly from the device's actual runtime UA without spoofing a fake Chromium version
-        val chromeMatch = Regex("Chrome/[0-9.]+").find(baseUa)?.value ?: "Chrome/0.0.0.0"
-        val webkitMatch = Regex("AppleWebKit/[0-9.]+").find(baseUa)?.value ?: "AppleWebKit/537.36"
-        return "Mozilla/5.0 (X11; Linux x86_64) $webkitMatch (KHTML, like Gecko) $chromeMatch Safari/537.36"
-    }
+    fun currentUrl(tabId: String): String = tabs[tabId]?.url.orEmpty()
 
-    private fun createWebViewClient(tabId: String, isPrivate: Boolean): WebViewClient = object : WebViewClient() {
-        override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
-            val url = request?.url?.toString() ?: return null
-            if (request.isForMainFrame) return null
-            val decision = adBlockEngine.evaluateRequest(url, tabCurrentHost[tabId])
-            if (decision.blocked) {
-                onRequestBlocked?.invoke(tabId)
-                return WebResourceResponse(
-                    "text/plain",
-                    "UTF-8",
-                    204,
-                    "Blocked by Helix Shield",
-                    mapOf("X-Helix-Blocked" to (decision.category?.name ?: "SHIELD")),
-                    ByteArrayInputStream(ByteArray(0))
-                )
-            }
-            return super.shouldInterceptRequest(view, request)
-        }
-
-        override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
-            val uri = request?.url ?: return false
-            val scheme = uri.scheme?.lowercase() ?: return false
-            if (scheme == "http" && currentSettings.httpsFirstEnabled) {
-                val host = uri.host?.lowercase().orEmpty()
-                if (host.isNotBlank() && host != "localhost" && !host.startsWith("127.") && !host.startsWith("192.168.")) {
-                    val upgraded = uri.buildUpon().scheme("https").build().toString()
-                    loadUrl(tabId, upgraded)
-                    return true
+    private fun applySessionSettings(state: TabState) {
+        runCatching {
+            val settings = state.session.settings
+            settings.setUseTrackingProtection(currentSettings.trackerBlockEnabled)
+            settings.setAllowJavascript(currentSettings.javascriptEnabled)
+            settings.setSuspendMediaWhenInactive(true)
+            val customUa = currentSettings.customUserAgent.trim()
+            when {
+                customUa.isNotBlank() -> {
+                    settings.setUserAgentMode(GeckoSessionSettings.USER_AGENT_MODE_MOBILE)
+                    settings.setUserAgentOverride(customUa)
+                }
+                state.isDesktopMode -> {
+                    settings.setUserAgentMode(GeckoSessionSettings.USER_AGENT_MODE_DESKTOP)
+                    settings.setUserAgentOverride(null)
+                }
+                else -> {
+                    settings.setUserAgentMode(GeckoSessionSettings.USER_AGENT_MODE_MOBILE)
+                    settings.setUserAgentOverride(null)
                 }
             }
-            return scheme != "http" && scheme != "https" && scheme != "about" && scheme != "data"
         }
+    }
 
-        override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
-            val safeUrl = url.orEmpty()
-            tabCurrentHost[tabId] = runCatching { Uri.parse(safeUrl).host.orEmpty() }.getOrDefault("")
-            onTabStateChanged?.invoke(
-                tabId,
-                safeUrl,
-                view?.title?.takeIf { it.isNotBlank() } ?: safeUrl,
-                true,
-                view?.progress ?: 0,
-                view?.canGoBack() ?: false,
-                view?.canGoForward() ?: false
-            )
-        }
+    private fun emitState(tabId: String, state: TabState) {
+        onTabStateChanged?.invoke(
+            tabId,
+            state.url,
+            state.title.ifBlank { state.url },
+            state.isLoading,
+            state.progress,
+            state.canBack,
+            state.canForward
+        )
+    }
 
-        override fun onPageFinished(view: WebView?, url: String?) {
-            val safeUrl = url.orEmpty()
-            val title = view?.title?.takeIf { it.isNotBlank() } ?: safeUrl
-            onTabStateChanged?.invoke(
-                tabId,
-                safeUrl,
-                title,
-                false,
-                100,
-                view?.canGoBack() ?: false,
-                view?.canGoForward() ?: false
-            )
-            if (safeUrl.startsWith("http://") || safeUrl.startsWith("https://")) {
-                onPageVisited?.invoke(tabId, safeUrl, title, isPrivate)
-                view?.let { injectActiveExtensionsAndHardening(it, safeUrl, title) }
+    // ------------------------------------------------------------ delegates
+
+    private fun wireDelegates(tabId: String, state: TabState) {
+        val session = state.session
+
+        session.navigationDelegate = object : GeckoSession.NavigationDelegate {
+            override fun onLocationChange(
+                session: GeckoSession,
+                url: String?,
+                perms: List<GeckoSession.PermissionDelegate.ContentPermission>,
+                hasUserGesture: Boolean
+            ) {
+                val safeUrl = url.orEmpty()
+                if (safeUrl.isNotBlank() && !safeUrl.startsWith("about:")) {
+                    state.url = safeUrl
+                    state.loadedOnce = true
+                }
+                emitState(tabId, state)
+            }
+
+            override fun onCanGoBack(session: GeckoSession, canGoBack: Boolean) {
+                state.canBack = canGoBack
+                emitState(tabId, state)
+            }
+
+            override fun onCanGoForward(session: GeckoSession, canGoForward: Boolean) {
+                state.canForward = canGoForward
+                emitState(tabId, state)
+            }
+
+            override fun onLoadRequest(
+                session: GeckoSession,
+                request: GeckoSession.NavigationDelegate.LoadRequest
+            ): GeckoResult<AllowOrDeny>? {
+                val uri = request.uri
+                val scheme = runCatching { Uri.parse(uri).scheme?.lowercase() }.getOrNull()
+                if (scheme != null && scheme !in WEB_SCHEMES) {
+                    openExternalScheme(uri)
+                    return GeckoResult.fromValue(AllowOrDeny.DENY)
+                }
+                if (request.target == GeckoSession.NavigationDelegate.TARGET_WINDOW_NEW &&
+                    !request.isDirectNavigation
+                ) {
+                    if (currentSettings.blockPopups && !request.hasUserGesture) {
+                        onToast?.invoke("Popup blocked")
+                        return GeckoResult.fromValue(AllowOrDeny.DENY)
+                    }
+                    onNewTabRequested?.invoke(uri, state.isPrivate)
+                    return GeckoResult.fromValue(AllowOrDeny.DENY)
+                }
+                return null
+            }
+
+            override fun onNewSession(
+                session: GeckoSession,
+                uri: String
+            ): GeckoResult<GeckoSession>? {
+                // window.open() / target=_blank that Gecko routes here: open a Helix tab.
+                onNewTabRequested?.invoke(uri, state.isPrivate)
+                return null
+            }
+
+            override fun onLoadError(
+                session: GeckoSession,
+                uri: String?,
+                error: WebRequestError
+            ): GeckoResult<String> {
+                state.isLoading = false
+                emitState(tabId, state)
+                return GeckoResult.fromValue(errorPageDataUri(uri.orEmpty(), error))
             }
         }
+
+        session.progressDelegate = object : GeckoSession.ProgressDelegate {
+            override fun onPageStart(session: GeckoSession, url: String) {
+                state.isLoading = true
+                state.progress = 5
+                if (!url.startsWith("about:") && !url.startsWith("data:")) {
+                    state.url = url
+                    state.loadedOnce = true
+                }
+                emitState(tabId, state)
+            }
+
+            override fun onPageStop(session: GeckoSession, success: Boolean) {
+                state.isLoading = false
+                state.progress = 100
+                emitState(tabId, state)
+                val url = state.url
+                if (success && (url.startsWith("http://") || url.startsWith("https://"))) {
+                    onPageVisited?.invoke(tabId, url, state.title.ifBlank { url }, state.isPrivate)
+                }
+            }
+
+            override fun onProgressChange(session: GeckoSession, progress: Int) {
+                state.progress = progress
+                state.isLoading = progress < 100
+                emitState(tabId, state)
+            }
+
+            override fun onSecurityChange(
+                session: GeckoSession,
+                securityInfo: GeckoSession.ProgressDelegate.SecurityInformation
+            ) {
+                emitState(tabId, state)
+            }
+        }
+
+        session.contentDelegate = object : GeckoSession.ContentDelegate {
+            override fun onTitleChange(session: GeckoSession, title: String?) {
+                if (!title.isNullOrBlank()) state.title = title
+                emitState(tabId, state)
+            }
+
+            override fun onFullScreen(session: GeckoSession, fullScreen: Boolean) {
+                onFullscreenChanged?.invoke(fullScreen)
+            }
+
+            override fun onContextMenu(
+                session: GeckoSession,
+                screenX: Int,
+                screenY: Int,
+                element: GeckoSession.ContentDelegate.ContextElement
+            ) {
+                onContextMenu?.invoke(tabId, element.linkUri, element.srcUri, element.linkText)
+            }
+
+            override fun onExternalResponse(
+                session: GeckoSession,
+                response: org.mozilla.geckoview.WebResponse
+            ) {
+                handleDownload(tabId, state, response)
+            }
+
+            override fun onCrash(session: GeckoSession) {
+                recoverSession(tabId, state)
+            }
+
+            override fun onKill(session: GeckoSession) {
+                recoverSession(tabId, state)
+            }
+
+            override fun onCloseRequest(session: GeckoSession) {
+                // Page asked to close itself; keep the tab, go home instead.
+                state.url = ""
+                state.loadedOnce = false
+                emitState(tabId, state)
+            }
+        }
+
+        session.contentBlockingDelegate = object : ContentBlocking.Delegate {
+            override fun onContentBlocked(session: GeckoSession, event: ContentBlocking.BlockEvent) {
+                onRequestBlocked?.invoke(tabId)
+            }
+        }
+
+        session.permissionDelegate = object : GeckoSession.PermissionDelegate {
+            override fun onAndroidPermissionsRequest(
+                session: GeckoSession,
+                permissions: Array<out String>?,
+                callback: GeckoSession.PermissionDelegate.Callback
+            ) {
+                // The app requests Android runtime permissions through the
+                // content/media prompt flow; grant here so Gecko can proceed
+                // to ask the user through those prompts.
+                callback.grant()
+            }
+
+            override fun onContentPermissionRequest(
+                session: GeckoSession,
+                perm: GeckoSession.PermissionDelegate.ContentPermission
+            ): GeckoResult<Int> {
+                val resource = when (perm.permission) {
+                    GeckoSession.PermissionDelegate.PERMISSION_GEOLOCATION -> "LOCATION"
+                    GeckoSession.PermissionDelegate.PERMISSION_DESKTOP_NOTIFICATION -> "NOTIFICATIONS"
+                    GeckoSession.PermissionDelegate.PERMISSION_AUTOPLAY_AUDIBLE ->
+                        return GeckoResult.fromValue(
+                            GeckoSession.PermissionDelegate.ContentPermission.VALUE_DENY
+                        )
+                    GeckoSession.PermissionDelegate.PERMISSION_AUTOPLAY_INAUDIBLE ->
+                        return GeckoResult.fromValue(
+                            GeckoSession.PermissionDelegate.ContentPermission.VALUE_ALLOW
+                        )
+                    else -> return GeckoResult.fromValue(
+                        GeckoSession.PermissionDelegate.ContentPermission.VALUE_PROMPT
+                    )
+                }
+                val result = GeckoResult<Int>()
+                val origin = runCatching { Uri.parse(perm.uri).host ?: perm.uri }.getOrDefault(perm.uri)
+                onPermissionRequested?.invoke(
+                    PendingWebPermission(tabId, origin, listOf(resource)) { granted ->
+                        result.complete(
+                            if (granted) {
+                                GeckoSession.PermissionDelegate.ContentPermission.VALUE_ALLOW
+                            } else {
+                                GeckoSession.PermissionDelegate.ContentPermission.VALUE_DENY
+                            }
+                        )
+                    }
+                ) ?: result.complete(GeckoSession.PermissionDelegate.ContentPermission.VALUE_DENY)
+                return result
+            }
+
+            override fun onMediaPermissionRequest(
+                session: GeckoSession,
+                uri: String,
+                video: Array<out GeckoSession.PermissionDelegate.MediaSource>?,
+                audio: Array<out GeckoSession.PermissionDelegate.MediaSource>?,
+                callback: GeckoSession.PermissionDelegate.MediaCallback
+            ) {
+                if (currentSettings.blockWebRtcMediaAuto) {
+                    callback.reject()
+                    return
+                }
+                val resources = mutableListOf<String>()
+                if (!video.isNullOrEmpty()) resources.add("CAMERA")
+                if (!audio.isNullOrEmpty()) resources.add("MICROPHONE")
+                val origin = runCatching { Uri.parse(uri).host ?: uri }.getOrDefault(uri)
+                onPermissionRequested?.invoke(
+                    PendingWebPermission(tabId, origin, resources) { granted ->
+                        if (granted) {
+                            callback.grant(video?.firstOrNull(), audio?.firstOrNull())
+                        } else {
+                            callback.reject()
+                        }
+                    }
+                ) ?: callback.reject()
+            }
+        }
+
+        session.promptDelegate = createPromptDelegate(tabId, state)
     }
 
-    private fun injectActiveExtensionsAndHardening(view: WebView, url: String, title: String) {
-        if (currentSettings.fingerprintingHardening) {
-            val hardeningJs = """
-                (function() {
-                    try {
-                        Object.defineProperty(navigator, 'hardwareConcurrency', { get: () => 4 });
-                        Object.defineProperty(navigator, 'deviceMemory', { get: () => 4 });
-                    } catch(e) {}
-                })();
-            """.trimIndent()
-            view.evaluateJavascript(hardeningJs, null)
+    private fun recoverSession(tabId: String, state: TabState) {
+        val url = state.url
+        runCatching {
+            if (!state.session.isOpen) state.session.open(runtime())
+            state.view?.setSession(state.session)
+            if (url.isNotBlank()) state.session.loadUri(url)
         }
-
-        val enabledExts = activeExtensions.filter { it.entity.enabled }
-        if (enabledExts.isEmpty()) return
-
-        val (cssList, jsList) = extensionBridge.collectMatchingScripts(url, enabledExts)
-        if (cssList.isEmpty() && jsList.isEmpty()) return
-
-        view.evaluateJavascript(extensionBridge.buildChromePolyfillScript(url, title), null)
-        cssList.forEach { css ->
-            val quotedCss = JSONObject.quote(css)
-            view.evaluateJavascript(
-                "(function(){var s=document.createElement('style');s.textContent=$quotedCss;document.head&&document.head.appendChild(s);})();",
-                null
-            )
-        }
-        jsList.forEach { js ->
-            view.evaluateJavascript("try { $js } catch(e) { console.warn('Helix ext script:', e); }", null)
-        }
+        onToast?.invoke("Page crashed and was restored")
+        emitState(tabId, state)
     }
 
-    private fun createWebChromeClient(tabId: String): WebChromeClient = object : WebChromeClient() {
-        override fun onProgressChanged(view: WebView?, newProgress: Int) {
-            val safeUrl = view?.url.orEmpty()
-            onTabStateChanged?.invoke(
-                tabId,
-                safeUrl,
-                view?.title?.takeIf { it.isNotBlank() } ?: safeUrl,
-                newProgress < 100,
-                newProgress,
-                view?.canGoBack() ?: false,
-                view?.canGoForward() ?: false
-            )
-        }
+    private fun createPromptDelegate(
+        tabId: String,
+        state: TabState
+    ): GeckoSession.PromptDelegate = object : GeckoSession.PromptDelegate {
 
-        override fun onReceivedTitle(view: WebView?, title: String?) {
-            val safeUrl = view?.url.orEmpty()
-            onTabStateChanged?.invoke(
-                tabId,
-                safeUrl,
-                title?.takeIf { it.isNotBlank() } ?: safeUrl,
-                (view?.progress ?: 100) < 100,
-                view?.progress ?: 100,
-                view?.canGoBack() ?: false,
-                view?.canGoForward() ?: false
-            )
-        }
-
-        override fun onPermissionRequest(request: PermissionRequest?) {
-            if (request == null) return
-            if (currentSettings.blockWebRtcMediaAuto) {
-                request.deny()
+        private fun show(
+            prompt: PendingPrompt,
+            result: GeckoResult<GeckoSession.PromptDelegate.PromptResponse>
+        ) {
+            if (onPromptRequested == null) {
+                prompt.onDismiss()
                 return
             }
-            onPermissionRequested?.invoke(
-                PendingWebPermission(
-                    tabId = tabId,
-                    origin = request.origin?.toString() ?: "This website",
-                    resources = request.resources?.toList() ?: emptyList(),
-                    permissionRequest = request
-                )
+            onPromptRequested?.invoke(prompt)
+        }
+
+        override fun onAlertPrompt(
+            session: GeckoSession,
+            prompt: GeckoSession.PromptDelegate.AlertPrompt
+        ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse> {
+            val result = GeckoResult<GeckoSession.PromptDelegate.PromptResponse>()
+            show(
+                PendingPrompt(
+                    title = prompt.title ?: state.title.ifBlank { "Helix Browser" },
+                    message = prompt.message.orEmpty(),
+                    kind = PendingPrompt.Kind.ALERT,
+                    onConfirm = { result.complete(prompt.dismiss()) },
+                    onDismiss = { result.complete(prompt.dismiss()) }
+                ), result
             )
+            return result
         }
 
-        override fun onGeolocationPermissionsShowPrompt(origin: String?, callback: GeolocationPermissions.Callback?) {
-            if (callback == null) return
-            onPermissionRequested?.invoke(
-                PendingWebPermission(
-                    tabId = tabId,
-                    origin = origin ?: "This website",
-                    resources = listOf("LOCATION"),
-                    geoCallback = callback
-                )
+        override fun onButtonPrompt(
+            session: GeckoSession,
+            prompt: GeckoSession.PromptDelegate.ButtonPrompt
+        ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse> {
+            val result = GeckoResult<GeckoSession.PromptDelegate.PromptResponse>()
+            show(
+                PendingPrompt(
+                    title = prompt.title ?: "Confirm",
+                    message = prompt.message.orEmpty(),
+                    kind = PendingPrompt.Kind.CONFIRM,
+                    onConfirm = {
+                        result.complete(
+                            prompt.confirm(GeckoSession.PromptDelegate.ButtonPrompt.Type.POSITIVE)
+                        )
+                    },
+                    onDismiss = {
+                        result.complete(
+                            prompt.confirm(GeckoSession.PromptDelegate.ButtonPrompt.Type.NEGATIVE)
+                        )
+                    }
+                ), result
             )
+            return result
         }
 
-        override fun onShowCustomView(view: View?, callback: CustomViewCallback?) {
-            onFullscreenChanged?.invoke(view, callback)
+        override fun onTextPrompt(
+            session: GeckoSession,
+            prompt: GeckoSession.PromptDelegate.TextPrompt
+        ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse> {
+            val result = GeckoResult<GeckoSession.PromptDelegate.PromptResponse>()
+            show(
+                PendingPrompt(
+                    title = prompt.title ?: "Input",
+                    message = prompt.message.orEmpty(),
+                    kind = PendingPrompt.Kind.TEXT,
+                    defaultValue = prompt.defaultValue.orEmpty(),
+                    onConfirm = { result.complete(prompt.confirm(it.orEmpty())) },
+                    onDismiss = { result.complete(prompt.dismiss()) }
+                ), result
+            )
+            return result
         }
 
-        override fun onHideCustomView() {
-            onFullscreenChanged?.invoke(null, null)
+        override fun onAuthPrompt(
+            session: GeckoSession,
+            prompt: GeckoSession.PromptDelegate.AuthPrompt
+        ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse> {
+            val result = GeckoResult<GeckoSession.PromptDelegate.PromptResponse>()
+            show(
+                PendingPrompt(
+                    title = "Sign in required",
+                    message = prompt.message ?: "Enter password for ${state.url}",
+                    kind = PendingPrompt.Kind.AUTH,
+                    onConfirm = { result.complete(prompt.confirm(it.orEmpty())) },
+                    onDismiss = { result.complete(prompt.dismiss()) }
+                ), result
+            )
+            return result
+        }
+
+        override fun onChoicePrompt(
+            session: GeckoSession,
+            prompt: GeckoSession.PromptDelegate.ChoicePrompt
+        ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse> {
+            val result = GeckoResult<GeckoSession.PromptDelegate.PromptResponse>()
+            val choices = prompt.choices.toList()
+            show(
+                PendingPrompt(
+                    title = prompt.title ?: "Choose",
+                    message = prompt.message.orEmpty(),
+                    kind = PendingPrompt.Kind.CHOICE,
+                    options = choices.map { it.label },
+                    onConfirm = { picked ->
+                        val choice = choices.firstOrNull { it.label == picked }
+                        if (choice != null) {
+                            result.complete(prompt.confirm(choice.id))
+                        } else {
+                            result.complete(prompt.dismiss())
+                        }
+                    },
+                    onDismiss = { result.complete(prompt.dismiss()) }
+                ), result
+            )
+            return result
+        }
+
+        override fun onColorPrompt(
+            session: GeckoSession,
+            prompt: GeckoSession.PromptDelegate.ColorPrompt
+        ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse> {
+            val result = GeckoResult<GeckoSession.PromptDelegate.PromptResponse>()
+            show(
+                PendingPrompt(
+                    title = "Pick a color",
+                    message = "Enter a color like #38bdf8",
+                    kind = PendingPrompt.Kind.COLOR,
+                    defaultValue = prompt.defaultValue ?: "#38bdf8",
+                    onConfirm = { result.complete(prompt.confirm(it?.ifBlank { "#38bdf8" } ?: "#38bdf8")) },
+                    onDismiss = { result.complete(prompt.dismiss()) }
+                ), result
+            )
+            return result
+        }
+
+        override fun onDateTimePrompt(
+            session: GeckoSession,
+            prompt: GeckoSession.PromptDelegate.DateTimePrompt
+        ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse> {
+            val result = GeckoResult<GeckoSession.PromptDelegate.PromptResponse>()
+            show(
+                PendingPrompt(
+                    title = "Pick date / time",
+                    message = "Format depends on the field, for example 2026-12-14 or 14:30",
+                    kind = PendingPrompt.Kind.DATE_TIME,
+                    defaultValue = prompt.defaultValue.orEmpty(),
+                    onConfirm = { result.complete(prompt.confirm(it.orEmpty())) },
+                    onDismiss = { result.complete(prompt.dismiss()) }
+                ), result
+            )
+            return result
+        }
+
+        override fun onBeforeUnloadPrompt(
+            session: GeckoSession,
+            prompt: GeckoSession.PromptDelegate.BeforeUnloadPrompt
+        ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse> {
+            val result = GeckoResult<GeckoSession.PromptDelegate.PromptResponse>()
+            show(
+                PendingPrompt(
+                    title = "Leave this page?",
+                    message = "Changes you made may not be saved.",
+                    kind = PendingPrompt.Kind.BEFORE_UNLOAD,
+                    onConfirm = { result.complete(prompt.confirm(AllowOrDeny.ALLOW)) },
+                    onDismiss = { result.complete(prompt.confirm(AllowOrDeny.DENY)) }
+                ), result
+            )
+            return result
+        }
+
+        override fun onFilePrompt(
+            session: GeckoSession,
+            prompt: GeckoSession.PromptDelegate.FilePrompt
+        ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse> {
+            val result = GeckoResult<GeckoSession.PromptDelegate.PromptResponse>()
+            val mimeTypes = prompt.mimeTypes?.takeIf { it.isNotEmpty() } ?: arrayOf("*/*")
+            val multiple = prompt.type == GeckoSession.PromptDelegate.FilePrompt.Type.MULTIPLE
+            val handler = onFilePromptRequested
+            if (handler == null) {
+                result.complete(prompt.dismiss())
+                return result
+            }
+            handler(mimeTypes, multiple) { uris ->
+                if (uris.isEmpty()) {
+                    result.complete(prompt.dismiss())
+                } else {
+                    runCatching {
+                        result.complete(prompt.confirm(appContext, uris.toTypedArray()))
+                    }.onFailure { result.complete(prompt.dismiss()) }
+                }
+            }
+            return result
+        }
+
+        override fun onPopupPrompt(
+            session: GeckoSession,
+            prompt: GeckoSession.PromptDelegate.PopupPrompt
+        ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse> {
+            val target = prompt.targetUri
+            return if (!target.isNullOrBlank() && (!currentSettings.blockPopups)) {
+                onNewTabRequested?.invoke(target, state.isPrivate)
+                GeckoResult.fromValue(prompt.confirm(AllowOrDeny.ALLOW))
+            } else {
+                onToast?.invoke("Popup blocked")
+                GeckoResult.fromValue(prompt.confirm(AllowOrDeny.DENY))
+            }
         }
     }
 
-    fun loadUrl(tabId: String, rawUrl: String) {
-        val wv = webViews[tabId] ?: return
-        val headers = mutableMapOf<String, String>()
-        if (currentSettings.doNotTrackEnabled) {
-            headers["DNT"] = "1"
-            headers["Sec-GPC"] = "1"
+    // ------------------------------------------------------------ downloads & external
+
+    private fun handleDownload(
+        tabId: String,
+        state: TabState,
+        response: org.mozilla.geckoview.WebResponse
+    ) {
+        val url = response.uri
+        val headers = response.headers
+        val contentType = headers["Content-Type"] ?: headers["content-type"] ?: ""
+        val disposition = headers["Content-Disposition"] ?: headers["content-disposition"] ?: ""
+        val length = (headers["Content-Length"] ?: headers["content-length"])
+            ?.toLongOrNull() ?: -1L
+        val body = response.body
+        if (body != null) {
+            // Stream already carries the session cookies; save it directly.
+            Thread {
+                runCatching {
+                    val name = URLUtil.guessFileName(url, disposition, contentType)
+                    val dir = File(appContext.getExternalFilesDir(null), "Downloads").apply { mkdirs() }
+                    val file = File(dir, name)
+                    body.use { input -> file.outputStream().use { input.copyTo(it) } }
+                    onDownloadRequested?.invoke(
+                        file.toURI().toString(), "", disposition, contentType, file.length()
+                    )
+                }.onFailure { onToast?.invoke("Download failed") }
+            }.start()
+            return
         }
-        wv.loadUrl(rawUrl, headers)
+        runCatching { body?.close() }
+        onDownloadRequested?.invoke(
+            url,
+            GeckoSession.getDefaultUserAgent(),
+            disposition,
+            contentType,
+            length
+        )
+    }
+
+    private fun openExternalScheme(uri: String) {
+        val parsed = runCatching { Uri.parse(uri) }.getOrNull()
+        if (parsed == null) {
+            onToast?.invoke("Cannot open link")
+            return
+        }
+        if (parsed.scheme == "intent") {
+            val fallback = runCatching {
+                Intent.parseUri(uri, Intent.URI_INTENT_SCHEME)
+                    .getStringExtra("browser_fallback_url")
+            }.getOrNull()
+            val intent = runCatching { Intent.parseUri(uri, Intent.URI_INTENT_SCHEME) }.getOrNull()
+            if (intent != null) {
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                val launched = runCatching { appContext.startActivity(intent) }.isSuccess
+                if (launched) return
+            }
+            if (!fallback.isNullOrBlank()) {
+                onNewTabRequested?.invoke(fallback, false)
+                return
+            }
+            onToast?.invoke("No app found for this link")
+            return
+        }
+        val intent = Intent(Intent.ACTION_VIEW, parsed).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        runCatching { appContext.startActivity(intent) }
+            .onFailure { onToast?.invoke("No app found for this link") }
+    }
+
+    private fun errorPageDataUri(failedUrl: String, error: WebRequestError): String {
+        val safeUrl = failedUrl.replace("<", "").replace(">", "").replace("\"", "")
+        val html = """
+            <!DOCTYPE html><html><head><meta charset="utf-8">
+            <meta name="viewport" content="width=device-width, initial-scale=1">
+            <title>Page could not load</title>
+            <style>
+              body{font-family:sans-serif;background:#0b1020;color:#e8ecff;margin:0;
+                   display:flex;align-items:center;justify-content:center;min-height:100vh}
+              .card{max-width:420px;padding:32px;text-align:center}
+              h1{font-size:24px} p{color:#aab4d8;line-height:1.5;word-break:break-all}
+              a.btn{display:inline-block;margin-top:16px;padding:12px 28px;border-radius:999px;
+                    background:#38bdf8;color:#06101c;text-decoration:none;font-weight:bold}
+            </style></head><body><div class="card">
+            <h1>✦ Page could not load</h1>
+            <p>$safeUrl</p>
+            <p>The connection may be blocked or offline. Helix already uses encrypted DNS.
+               Check your connection, or try again in a moment.</p>
+            <a class="btn" href="$safeUrl">Try again</a>
+            </div></body></html>
+        """.trimIndent()
+        return "data:text/html;charset=utf-8," + URLEncoder.encode(html, "UTF-8").replace("+", "%20")
+    }
+
+    // ------------------------------------------------------------ navigation ops
+
+    fun loadUrl(tabId: String, rawUrl: String) {
+        val state = tabs[tabId] ?: return
+        state.url = rawUrl
+        state.loadedOnce = true
+        state.isLoading = true
+        state.progress = 0
+        emitState(tabId, state)
+        runCatching { state.session.loadUri(rawUrl) }
     }
 
     fun goBack(tabId: String): Boolean {
-        val wv = webViews[tabId] ?: return false
-        return if (wv.canGoBack()) {
-            wv.goBack()
-            true
-        } else false
+        val state = tabs[tabId] ?: return false
+        if (!state.canBack) return false
+        state.session.goBack()
+        return true
     }
 
     fun goForward(tabId: String) {
-        webViews[tabId]?.let { if (it.canGoForward()) it.goForward() }
+        val state = tabs[tabId] ?: return
+        if (state.canForward) state.session.goForward()
     }
 
     fun reload(tabId: String) {
-        webViews[tabId]?.reload()
+        tabs[tabId]?.session?.reload()
     }
 
     fun stopLoading(tabId: String) {
-        webViews[tabId]?.stopLoading()
+        tabs[tabId]?.session?.stop()
+    }
+
+    fun exitFullscreen(tabId: String) {
+        runCatching { tabs[tabId]?.session?.exitFullScreen() }
     }
 
     fun pauseInactiveTabs(activeTabId: String) {
-        if (!currentSettings.backgroundTabThrottling) return
-        webViews.forEach { (id, wv) ->
-            if (id == activeTabId) {
-                wv.onResume()
-                wv.resumeTimers()
-            } else {
-                wv.onPause()
+        tabs.forEach { (id, state) ->
+            runCatching {
+                state.session.setActive(id == activeTabId)
+                if (id == activeTabId) {
+                    state.session.setPriorityHint(GeckoSession.PRIORITY_HIGH)
+                } else {
+                    state.session.setPriorityHint(GeckoSession.PRIORITY_DEFAULT)
+                }
             }
         }
     }
 
     fun findInPage(tabId: String, query: String) {
-        val wv = webViews[tabId] ?: return
+        val state = tabs[tabId] ?: return
         if (query.isBlank()) {
-            wv.clearMatches()
-            onFindMatchesUpdated?.invoke(0, 0)
-        } else {
-            wv.findAllAsync(query)
+            clearFind(tabId)
+            return
+        }
+        runCatching {
+            state.session.finder.setDisplayFlags(GeckoSession.FINDER_DISPLAY_HIGHLIGHT_ALL)
+            state.session.finder.find(query, GeckoSession.FINDER_FIND_FORWARD)
+                .accept { result ->
+                    if (result != null) {
+                        onFindMatchesUpdated?.invoke(
+                            (result.current - 1).coerceAtLeast(0), result.total
+                        )
+                    }
+                }
         }
     }
 
     fun findNext(tabId: String, forward: Boolean) {
-        webViews[tabId]?.findNext(forward)
+        val state = tabs[tabId] ?: return
+        runCatching {
+            val flags = if (forward) {
+                GeckoSession.FINDER_FIND_FORWARD
+            } else {
+                GeckoSession.FINDER_FIND_BACKWARDS
+            }
+            state.session.finder.find(null, flags).accept { result ->
+                if (result != null) {
+                    onFindMatchesUpdated?.invoke(
+                        (result.current - 1).coerceAtLeast(0), result.total
+                    )
+                }
+            }
+        }
     }
 
     fun clearFind(tabId: String) {
-        webViews[tabId]?.clearMatches()
+        runCatching { tabs[tabId]?.session?.finder?.clear() }
         onFindMatchesUpdated?.invoke(0, 0)
     }
 
     fun extractReaderArticle(tabId: String, fallbackUrl: String, onResult: (ReaderArticle?) -> Unit) {
-        val wv = webViews[tabId] ?: run {
+        val state = tabs[tabId]
+        if (state == null) {
             onResult(null)
             return
         }
-        val script = """
-            (function() {
-                var title = document.title || '';
-                var metaAuthor = document.querySelector('meta[name="author"]');
-                var byline = metaAuthor ? metaAuthor.content : '';
-                var container = document.querySelector('article') || document.querySelector('main') || document.body;
-                var nodes = container ? container.querySelectorAll('p, h1, h2, h3, li, blockquote') : [];
-                var paras = [];
-                for (var i = 0; i < nodes.length && paras.length < 80; i++) {
-                    var txt = (nodes[i].innerText || '').trim();
-                    if (txt.length >= 28) paras.push(txt);
-                }
-                return JSON.stringify({
-                    title: title,
-                    byline: byline,
-                    host: location.hostname,
-                    paragraphs: paras
-                });
-            })();
-        """.trimIndent()
-
-        wv.evaluateJavascript(script) { raw ->
-            if (raw.isNullOrBlank() || raw == "null") {
-                onResult(null)
-                return@evaluateJavascript
-            }
-            val parsed = runCatching {
-                val unquoted = JSONObject("{\"v\":$raw}").getString("v")
-                val obj = JSONObject(unquoted)
-                val pArr = obj.optJSONArray("paragraphs") ?: JSONArray()
-                val paras = List(pArr.length()) { pArr.optString(it) }.filter { it.isNotBlank() }
-                if (paras.isEmpty()) return@runCatching null
-                ReaderArticle(
-                    title = obj.optString("title").ifBlank { "Article" },
-                    byline = obj.optString("byline"),
-                    siteName = obj.optString("host").ifBlank { Uri.parse(fallbackUrl).host.orEmpty() },
-                    paragraphs = paras,
-                    sourceUrl = fallbackUrl
-                )
-            }.getOrNull()
-            onResult(parsed)
-        }
+        runCatching {
+            PageExtractionController.SessionPageExtractor(state.session)
+                .getPageContent(PageExtractionController.ContentParams(true, true))
+                .accept({ text ->
+                    val paragraphs = text.orEmpty()
+                        .split(Regex("\\n\\s*\\n"))
+                        .map { it.trim() }
+                        .filter { it.length >= 28 }
+                        .take(80)
+                    if (paragraphs.isEmpty()) {
+                        onResult(null)
+                    } else {
+                        onResult(
+                            ReaderArticle(
+                                title = state.title.ifBlank { "Article" },
+                                byline = "",
+                                siteName = runCatching {
+                                    Uri.parse(fallbackUrl).host.orEmpty()
+                                }.getOrDefault(""),
+                                paragraphs = paragraphs,
+                                sourceUrl = fallbackUrl
+                            )
+                        )
+                    }
+                }, { onResult(null) })
+        }.onFailure { onResult(null) }
     }
 
     fun destroyTab(tabId: String) {
-        tabCurrentHost.remove(tabId)
-        webViews.remove(tabId)?.let { wv ->
-            wv.stopLoading()
-            wv.clearHistory()
-            wv.destroy()
+        val state = tabs.remove(tabId) ?: return
+        sessionToTabId.remove(state.session)
+        runCatching {
+            state.session.stop()
+            state.session.close()
         }
+        state.view = null
     }
 
     fun clearAllWebData(clearCookies: Boolean, clearCache: Boolean, clearStorage: Boolean) {
-        if (clearCookies) {
-            CookieManager.getInstance().removeAllCookies(null)
-            CookieManager.getInstance().flush()
-        }
-        if (clearCache) {
-            webViews.values.forEach { it.clearCache(true) }
-        }
+        val rt = runtime ?: return
+        var flags = 0L
+        if (clearCookies) flags = flags or StorageController.ClearFlags.COOKIES
+        if (clearCache) flags = flags or StorageController.ClearFlags.ALL_CACHES
         if (clearStorage) {
-            WebStorage.getInstance().deleteAllData()
+            flags = flags or StorageController.ClearFlags.DOM_STORAGES or
+                StorageController.ClearFlags.SITE_DATA
+        }
+        if (flags != 0L) {
+            runCatching { rt.storageController.clearData(flags) }
         }
     }
 
     fun clearPrivateSessionData() {
-        CookieManager.getInstance().flush()
+        // Gecko private mode data lives only in memory and is dropped when the
+        // last private session closes; nothing extra to flush.
     }
 
-    fun inspectRuntimeEngineInfo(): RuntimeEngineInfo {
-        val pkg = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            runCatching { WebView.getCurrentWebViewPackage() }.getOrNull()
-        } else null
-        val defaultUa = runCatching { WebSettings.getDefaultUserAgent(appContext) }.getOrDefault("")
-        val chromeVer = Regex("Chrome/([0-9.]+)").find(defaultUa)?.groupValues?.getOrNull(1)
-            ?: pkg?.versionName
-            ?: "Unavailable"
-        val blinkVer = Regex("AppleWebKit/([0-9.]+)").find(defaultUa)?.groupValues?.getOrNull(1)
-            ?: "Unavailable"
+    fun inspectRuntimeEngineInfo(): RuntimeEngineInfo = RuntimeEngineInfo(
+        engineType = "Mozilla GeckoView (Firefox engine)",
+        geckoviewVersion = BuildConfig.GECKOVIEW_VERSION,
+        userAgent = runCatching { GeckoSession.getDefaultUserAgent() }.getOrDefault(""),
+        buildChannel = BuildConfig.BUILD_CHANNEL,
+        buildDate = BuildConfig.BUILD_DATE,
+        appVersion = BuildConfig.VERSION_NAME
+    )
 
-        return RuntimeEngineInfo(
-            engineType = "Android System WebView (Native Chromium engine not linked in this APK)",
-            isNativeChromiumLinked = false,
-            webViewPackage = pkg?.let { "${it.packageName} (${it.versionName})" }
-                ?: "System WebView (Android SDK ${Build.VERSION.SDK_INT})",
-            runtimeChromiumVersion = chromeVer,
-            blinkVersion = blinkVer,
-            v8Version = "Managed by system WebView runtime (not exposed via WebView API)",
-            buildChannel = BuildConfig.BUILD_CHANNEL,
-            buildDate = BuildConfig.BUILD_DATE,
-            pinnedTargetVersion = BuildConfig.PINNED_CHROMIUM_VERSION,
-            pinnedTargetBranch = BuildConfig.PINNED_CHROMIUM_BRANCH,
-            pinnedTargetBaseCommit = BuildConfig.PINNED_CHROMIUM_BASE_COMMIT
-        )
+    // ------------------------------------------------------------ add-ons
+
+    fun listAddOns(onResult: (List<AddOnInfo>) -> Unit) {
+        runCatching {
+            runtime().webExtensionController.list()
+                .accept({ list ->
+                    onResult(list.orEmpty().map { it.toAddOnInfo() })
+                }, { onResult(emptyList()) })
+        }.onFailure { onResult(emptyList()) }
     }
+
+    fun installAddOn(uri: String, onResult: (Boolean, String) -> Unit) {
+        runCatching {
+            runtime().webExtensionController.install(uri)
+                .accept({ ext ->
+                    onResult(true, "Installed ${ext?.metaData?.name ?: "add-on"}")
+                }, { e ->
+                    onResult(false, "Install failed: ${e?.message ?: "unknown error"}")
+                })
+        }.onFailure { onResult(false, "Install failed: ${it.message}") }
+    }
+
+    fun setAddOnEnabled(id: String, enabled: Boolean, onDone: () -> Unit) {
+        val controller = runtime().webExtensionController
+        controller.list().accept({ list ->
+            val ext = list.orEmpty().firstOrNull { it.id == id }
+            if (ext == null) {
+                onDone()
+                return@accept
+            }
+            val op = if (enabled) {
+                controller.enable(ext, org.mozilla.geckoview.WebExtensionController.EnableSource.USER)
+            } else {
+                controller.disable(ext, org.mozilla.geckoview.WebExtensionController.EnableSource.USER)
+            }
+            op.accept({ onDone() }, { onDone() })
+        }, { onDone() })
+    }
+
+    fun uninstallAddOn(id: String, onDone: () -> Unit) {
+        val controller = runtime().webExtensionController
+        controller.list().accept({ list ->
+            val ext = list.orEmpty().firstOrNull { it.id == id }
+            if (ext == null) {
+                onDone()
+                return@accept
+            }
+            controller.uninstall(ext).accept({ onDone() }, { onDone() })
+        }, { onDone() })
+    }
+
+    private fun WebExtension.toAddOnInfo(): AddOnInfo = AddOnInfo(
+        id = id,
+        name = metaData.name ?: id,
+        version = metaData.version,
+        description = metaData.description.orEmpty(),
+        enabled = metaData.enabled,
+        optionsPageUrl = metaData.optionsPageUrl,
+        homepageUrl = metaData.homepageUrl
+    )
 
     companion object {
+        private val WEB_SCHEMES = setOf("http", "https", "about", "data", "blob", "file", "view-source")
+
         fun resolveInputToUrl(input: String, searchTemplate: String, httpsFirst: Boolean): String {
             val trimmed = input.trim()
             if (trimmed.isEmpty()) return ""
@@ -492,7 +1124,7 @@ class BrowserEngineManager(
                 if (searchTemplate.contains("%s")) {
                     searchTemplate.replace("%s", encoded)
                 } else {
-                    "https://www.google.com/search?q=$encoded"
+                    "https://duckduckgo.com/?q=$encoded"
                 }
             }
         }
