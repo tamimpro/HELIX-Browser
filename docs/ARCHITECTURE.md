@@ -1,25 +1,43 @@
-# Helix Browser — Architecture & Native Chromium Integration
+# Helix Browser Architecture
 
-## 1. Honest Current Engine Status
+## Engine
 
-Helix Browser's UI shell, tab state management, local storage (Room + DataStore), request-level Privacy Shield, and hierarchical Settings are built in Kotlin and Jetpack Compose.
+Mozilla GeckoView 162.0.20261204170453 (release, arm64-v8a), pinned in
+`gradle/libs.versions.toml` and mirrored in `BuildConfig.GECKOVIEW_VERSION`.
 
-### Current Build Limitation
-- Compiling upstream Chromium `159.0.8154.58` (`refs/branch-heads/8154`, branch base `5abc82b75a12aba2070f008c93349d463e81dc10`) requires `depot_tools`, ~100–150 GB disk space, 32–64 GB RAM, and several hours of Linux x64 `gn`/`ninja` compilation.
-- Because those resources are unavailable in standard Gradle containers and GitHub-hosted runners, the Gradle APK currently runs on **Android System WebView** and is explicitly labeled `webview-dev` in `BuildConfig.BUILD_CHANNEL` and in CI artifacts.
-- **No Silent Misrepresentation**:
-  - `About Helix` inspects live runtime values via `WebView.getCurrentWebViewPackage()` and `WebSettings.getDefaultUserAgent()`.
-  - Tagged production releases in `.github/workflows/android-apk-release.yml` intentionally **fail** unless compiled native Chromium `.so` libraries are present in the APK.
+- `BrowserEngineManager` owns one `GeckoRuntime` and one `GeckoSession` per tab.
+- Delegates wired per session: navigation (location, back/forward, load
+  requests, new windows as tabs, load errors), progress (page start/stop,
+  progress, security), content (title, fullscreen, context menu, external
+  responses/downloads, crash/kill recovery), content blocking (blocked count),
+  permissions (geolocation, notifications, camera/mic media), and prompts
+  (alert, confirm, text, auth, choice, color, date/time, beforeunload, file
+  upload, popup).
+- Private tabs use `GeckoSessionSettings.usePrivateMode(true)`: cookies and
+  site data are isolated in memory and dropped when the session closes.
+- Runtime settings from `BrowserSettings`: strict tracking protection, cookie
+  isolation, Safe Browsing, HTTPS-Only mode, DNS-over-HTTPS (TRR mode first),
+  Global Privacy Control, font size factor. Gecko preferences set ECH,
+  back/forward cache, fingerprinting resistance, referrer trimming, autoplay
+  policy, Do Not Track, and WebRTC local-IP protection.
+- Add-ons use `WebExtensionController`: list, install by .xpi URL (uBlock
+  Origin one-tap), enable/disable, uninstall, options page in a tab.
+- Reader mode uses `PageExtractionController` page content extraction.
+- Find in page uses `SessionFinder`. Downloads stream through the Gecko
+  response body so session cookies are included, with DownloadManager as a
+  fallback for plain links.
 
-## 2. Reproducible Native Chromium Pipeline
+## Data
 
-1. **Source Pinning**: [`chromium/pin.json`](../chromium/pin.json) pins the latest generally released Android Stable revision (`159.0.8154.58` as of `2026-12-11`; `160.0.8195.35` is excluded while in Early Stable rollout).
-2. **GN Build Arguments**: [`chromium/args.gn`](../chromium/args.gn) enables `enable_desktop_android_extensions = true` and `enable_guest_view = true`.
-3. **Self-Hosted CI**: [`.github/workflows/chromium-native-engine-staged.yml`](../.github/workflows/chromium-native-engine-staged.yml) checks out `refs/tags/159.0.8154.58`, verifies `chrome/VERSION` against `chromium/pin.json`, compiles `chrome_public_apk`, verifies bundled `libchrome.so`/`libmonochrome.so`, and attaches SHA-256 checksums.
-4. **Update Process**: When a new general Android Stable release is announced on `chromereleases.googleblog.com` / `chromiumdash.appspot.com`, update `chromium/pin.json` and `app/build.gradle.kts` (`PINNED_CHROMIUM_*` fields); CI verifies both files stay strictly in sync.
+Room database (bookmarks, history, downloads, shortcuts, saved tabs, ad-block
+rules, site settings) and DataStore preferences survive the engine change.
+The legacy `installed_extensions` table is kept in the schema so existing
+installs migrate without data loss; it is no longer used by the UI.
+WebView cookies/logins cannot move to Gecko; users sign in again once.
 
-## 3. Clean Production Install Policy
+## Known limits
 
-- Production installs start with **zero** seeded demo tabs, shortcuts, history, bookmarks, downloads, or mock extensions.
-- Default search engine is **Google** (`https://www.google.com/search?q=%s`).
-- All privacy filtering runs locally on-device with zero telemetry.
+- Chrome extensions cannot run in GeckoView.
+- Only arm64-v8a is bundled in this build.
+- The built-in Helix Shield list (`AdBlockEngine`) is unchanged; real
+  blocking comes from Gecko tracking protection plus uBlock Origin.
