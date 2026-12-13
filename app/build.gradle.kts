@@ -14,17 +14,18 @@ android {
 
   defaultConfig {
     applicationId = "com.aistudio.helixbrowser.vxqrmk"
-    minSdk = 24
+    // GeckoView 162 requires Android 8.0 (API 26) or newer.
+    minSdk = 26
     targetSdk = 36
-    versionCode = 1
-    versionName = "1.0.0"
+    // CI supplies GITHUB_RUN_NUMBER; local builds fall back to a date-based code.
+    val ciRunNumber = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull()
+    versionCode = ciRunNumber ?: 20261214
+    versionName = if (ciRunNumber != null) "1.0.$ciRunNumber" else "1.0.0-dev"
 
-    buildConfigField("String", "ENGINE_FLAVOR", "\"android_system_webview\"")
-    buildConfigField("String", "BUILD_CHANNEL", "\"webview-dev\"")
-    buildConfigField("String", "BUILD_DATE", "\"2026-12-11\"")
-    buildConfigField("String", "PINNED_CHROMIUM_VERSION", "\"159.0.8154.58\"")
-    buildConfigField("String", "PINNED_CHROMIUM_BRANCH", "\"refs/branch-heads/8154\"")
-    buildConfigField("String", "PINNED_CHROMIUM_BASE_COMMIT", "\"5abc82b75a12aba2070f008c93349d463e81dc10\"")
+    buildConfigField("String", "ENGINE_FLAVOR", "\"geckoview\"")
+    buildConfigField("String", "BUILD_CHANNEL", "\"geckoview-dev\"")
+    buildConfigField("String", "BUILD_DATE", "\"2026-12-14\"")
+    buildConfigField("String", "GECKOVIEW_VERSION", "\"162.0.20261204170453\"")
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
@@ -60,6 +61,24 @@ android {
       // Do not remove or modify this signingConfig assignment. It is necessary for Android apps in
       // AI Studio.
       signingConfig = signingConfigs.getByName("debugConfig")
+    }
+  }
+  splits {
+    abi {
+      isEnable = true
+      reset()
+      include("arm64-v8a")
+      isUniversalApk = true
+    }
+  }
+  packaging {
+    resources {
+      excludes += setOf(
+        "/META-INF/{AL2.0,LGPL2.1}",
+        "META-INF/DEPENDENCIES",
+        "META-INF/LICENSE*",
+        "META-INF/NOTICE*"
+      )
     }
   }
   compileOptions {
@@ -126,6 +145,7 @@ dependencies {
   // implementation(libs.googleid)
   // implementation(libs.firebase.appcheck.recaptcha)
   // implementation(libs.firebase.appcheck.debug)
+  implementation(libs.geckoview.arm64)
   implementation(libs.kotlinx.coroutines.android)
   implementation(libs.kotlinx.coroutines.core)
   // implementation(libs.logging.interceptor)
