@@ -298,7 +298,7 @@ fun HelixBrowserBar(
                 ) {
                     Icon(
                         imageVector = Icons.Outlined.Extension,
-                        contentDescription = "Extension panel",
+                        contentDescription = "Add-ons",
                         modifier = Modifier.size(21.dp)
                     )
                 }
@@ -518,7 +518,7 @@ fun BrowserMenuSheet(
                 Triple(Icons.Outlined.BookmarkBorder, "Bookmarks") { onOpenOverlay(OverlayScreen.BOOKMARKS) },
                 Triple(Icons.Outlined.History, "History") { onOpenOverlay(OverlayScreen.HISTORY) },
                 Triple(Icons.Outlined.Download, "Downloads") { onOpenOverlay(OverlayScreen.DOWNLOADS) },
-                Triple(Icons.Outlined.Extension, "Extensions") { onOpenOverlay(OverlayScreen.EXTENSIONS) },
+                Triple(Icons.Outlined.Extension, "Add-ons") { onOpenOverlay(OverlayScreen.EXTENSIONS) },
                 Triple(Icons.Outlined.Shield, "Privacy Shield") { onOpenOverlay(OverlayScreen.PRIVACY_SHIELD) },
                 Triple(Icons.Outlined.Settings, "Settings") { onOpenOverlay(OverlayScreen.SETTINGS) },
                 Triple(Icons.Outlined.DesktopWindows, if (activeTab.isDesktopMode) "Mobile site" else "Desktop site") { onToggleDesktopSite() },

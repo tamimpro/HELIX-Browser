@@ -83,6 +83,7 @@ import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.data.model.AccentPalette
 import com.example.data.model.BrowserSettings
+import com.example.data.model.DohProvider
 import com.example.data.model.OverlayScreen
 import com.example.data.model.RuntimeEngineInfo
 import com.example.data.model.SearchEnginePreset
@@ -98,7 +99,7 @@ private enum class SettingsPage(val title: String) {
     APPEARANCE("Homepage and appearance"),
     TOOLBAR("Toolbar and navigation"),
     TABS("Tabs"),
-    EXTENSIONS("Extensions"),
+    EXTENSIONS("Add-ons"),
     PRIVACY("Privacy and security"),
     SITE_SETTINGS("Site settings"),
     DOWNLOADS("Downloads"),
@@ -177,10 +178,10 @@ fun SettingsScreen(
             SettingsCategoryEntry(
                 page = SettingsPage.EXTENSIONS,
                 icon = Icons.Outlined.Extension,
-                title = "Extensions",
-                summary = "Manage packages and mobile side panel",
+                title = "Add-ons",
+                summary = "Firefox add-ons from Mozilla Add-ons",
                 group = "Features",
-                keywords = "extensions muse crx zip side panel floating bubble"
+                keywords = "addons add-ons ublock origin mozilla firefox extensions"
             ),
             SettingsCategoryEntry(
                 page = SettingsPage.PRIVACY,
@@ -234,9 +235,9 @@ fun SettingsScreen(
                 page = SettingsPage.ABOUT,
                 icon = Icons.Outlined.Info,
                 title = "About Helix",
-                summary = "Version 1.0.0 • ${engineInfo.runtimeChromiumVersion}",
+                summary = "Version ${engineInfo.appVersion} • GeckoView",
                 group = "System",
-                keywords = "about helix version chromium blink v8 engine commit build date"
+                keywords = "about helix version geckoview firefox engine build date"
             )
         )
     }
@@ -249,7 +250,7 @@ fun SettingsScreen(
             .navigationBarsPadding()
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
-            // Clean Chrome/Brave-style Top App Bar
+            // Top app bar
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -570,6 +571,12 @@ private fun AppearanceSubpage(
 
         item {
             SettingsSwitchItem(
+                title = "Dynamic colour",
+                subtitle = "Use colours from your wallpaper (Android 12+)",
+                checked = settings.dynamicColor,
+                onCheckedChange = { v -> onUpdateSettings { it.copy(dynamicColor = v) } }
+            )
+            SettingsSwitchItem(
                 title = "AMOLED true black",
                 subtitle = "Use pure black surfaces in dark theme",
                 checked = settings.amoledBlack,
@@ -707,22 +714,17 @@ private fun ExtensionsSubpage(
     LazyColumn(contentPadding = PaddingValues(vertical = 8.dp)) {
         item {
             SettingsNavigationItem(
-                title = "Manage extensions",
-                subtitle = "Install .crx/.zip packages, manage permissions, and view runtime status",
+                title = "Manage add-ons",
+                subtitle = "Install uBlock Origin and other Firefox add-ons from Mozilla Add-ons",
                 onClick = onOpenExtensionManager
             )
             HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.16f))
-            SettingsSwitchItem(
-                title = "Keep extension panel open across tabs",
-                subtitle = "Preserve active panel state when switching tabs",
-                checked = settings.keepPanelAliveAcrossTabs,
-                onCheckedChange = { v -> onUpdateSettings { it.copy(keepPanelAliveAcrossTabs = v) } }
-            )
-            SettingsSwitchItem(
-                title = "Minimized floating bubble",
-                subtitle = "Allow docking minimized extension panels as a draggable bubble",
-                checked = settings.floatingExtensionButtonEnabled,
-                onCheckedChange = { v -> onUpdateSettings { it.copy(floatingExtensionButtonEnabled = v) } }
+            Text(
+                "Helix runs on the Firefox engine, so real Firefox add-ons work here. " +
+                    "Chrome extensions cannot run in this engine.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 20.dp, vertical = 14.dp)
             )
         }
     }
@@ -795,13 +797,57 @@ private fun PrivacySubpage(
             )
             SettingsSwitchItem(
                 title = "Fingerprinting hardening",
-                subtitle = "Normalize JS hardware concurrency and memory values",
+                subtitle = "Gecko fingerprinting resistance, on by default",
                 checked = settings.fingerprintingHardening,
                 onCheckedChange = { v -> onUpdateSettings { it.copy(fingerprintingHardening = v) } }
             )
+            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.16f))
+            SettingsGroupHeader("Encrypted DNS (DNS-over-HTTPS)")
+            Text(
+                "Encrypted DNS bypasses ISP DNS blocking and hides which sites you look up. " +
+                    "It does not hide your IP address like a VPN.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp)
+            )
+            DohProvider.entries.forEach { provider ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable {
+                            onUpdateSettings {
+                                it.copy(dohProvider = provider, secureDnsLabel = provider.label)
+                            }
+                        }
+                        .padding(horizontal = 20.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    RadioButton(
+                        selected = settings.dohProvider == provider,
+                        onClick = {
+                            onUpdateSettings {
+                                it.copy(dohProvider = provider, secureDnsLabel = provider.label)
+                            }
+                        }
+                    )
+                    Spacer(Modifier.width(12.dp))
+                    Text(provider.label, style = MaterialTheme.typography.titleMedium)
+                }
+            }
+            if (settings.dohProvider == DohProvider.CUSTOM) {
+                OutlinedTextField(
+                    value = settings.dohCustomUrl,
+                    onValueChange = { v -> onUpdateSettings { it.copy(dohCustomUrl = v) } },
+                    label = { Text("Custom DoH URL (https://...)") },
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp, vertical = 8.dp)
+                )
+            }
             SettingsSwitchItem(
                 title = "Auto-clear private session data",
-                subtitle = "Flush temporary session state when all private tabs close",
+                subtitle = "Private tabs are isolated and their data is dropped when they close",
                 checked = settings.autoClearPrivateOnExit,
                 onCheckedChange = { v -> onUpdateSettings { it.copy(autoClearPrivateOnExit = v) } }
             )
@@ -1052,7 +1098,7 @@ private fun AboutHelixSubpage(engineInfo: RuntimeEngineInfo) {
                 Column {
                     Text("Helix Browser", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
                     Text(
-                        text = "Version 1.0.0 (${engineInfo.buildChannel})",
+                        text = "Version ${engineInfo.appVersion} (${engineInfo.buildChannel})",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -1067,28 +1113,18 @@ private fun AboutHelixSubpage(engineInfo: RuntimeEngineInfo) {
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("Active Runtime Engine (Live)", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                    AboutKeyValue("Engine type", engineInfo.engineType, highlightColor = if (engineInfo.isNativeChromiumLinked) ShieldEmerald else WarningAmber)
-                    AboutKeyValue("Runtime Chromium", engineInfo.runtimeChromiumVersion)
-                    AboutKeyValue("WebView provider", engineInfo.webViewPackage)
-                    AboutKeyValue("Blink / WebKit", engineInfo.blinkVersion)
-                    AboutKeyValue("V8 runtime", engineInfo.v8Version)
+                    Text("Active Runtime Engine", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                    AboutKeyValue("Engine type", engineInfo.engineType, highlightColor = ShieldEmerald)
+                    AboutKeyValue("GeckoView version", engineInfo.geckoviewVersion)
+                    AboutKeyValue("User agent", engineInfo.userAgent)
                     AboutKeyValue("Build date", engineInfo.buildDate)
-                }
-            }
-        }
-
-        item {
-            Surface(
-                shape = RoundedCornerShape(16.dp),
-                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("Pinned Native Chromium Target (Not Active in WebView APK)", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                    AboutKeyValue("Target stable release", engineInfo.pinnedTargetVersion)
-                    AboutKeyValue("Upstream branch", engineInfo.pinnedTargetBranch)
-                    AboutKeyValue("Branch base commit", engineInfo.pinnedTargetBaseCommit)
+                    Text(
+                        "Pages render with the same engine as Firefox. Private tabs are fully " +
+                            "isolated, tracking protection is strict by default, and DNS is " +
+                            "encrypted with DNS-over-HTTPS.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
             }
         }

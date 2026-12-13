@@ -279,7 +279,7 @@ fun CosmicHomepageScreen(
                         item {
                             HomepageUtilityChip(
                                 icon = Icons.Outlined.Extension,
-                                label = "Extensions",
+                                label = "Add-ons",
                                 glassColor = glassColor,
                                 testTag = "home_extensions_chip",
                                 onClick = { onOpenOverlay(OverlayScreen.EXTENSIONS) }
