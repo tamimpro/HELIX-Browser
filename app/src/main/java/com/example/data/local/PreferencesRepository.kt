@@ -11,6 +11,7 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.data.model.AccentPalette
 import com.example.data.model.BrowserSettings
+import com.example.data.model.DohProvider
 import com.example.data.model.SearchEnginePreset
 import com.example.data.model.StartupBehavior
 import com.example.data.model.ThemeMode
@@ -53,6 +54,9 @@ class PreferencesRepository(private val context: Context) {
         val BLOCK_WEBRTC_AUTO = booleanPreferencesKey("block_webrtc_auto")
         val FINGERPRINTING_HARDENING = booleanPreferencesKey("fingerprinting_hardening")
         val SECURE_DNS_LABEL = stringPreferencesKey("secure_dns_label")
+        val DOH_PROVIDER = stringPreferencesKey("doh_provider")
+        val DOH_CUSTOM_URL = stringPreferencesKey("doh_custom_url")
+        val DYNAMIC_COLOR = booleanPreferencesKey("dynamic_color")
         val AUTO_CLEAR_PRIVATE = booleanPreferencesKey("auto_clear_private")
         val JAVASCRIPT_ENABLED = booleanPreferencesKey("javascript_enabled")
         val BG_TAB_THROTTLING = booleanPreferencesKey("bg_tab_throttling")
@@ -91,8 +95,11 @@ class PreferencesRepository(private val context: Context) {
             blockThirdPartyCookies = prefs[Keys.BLOCK_THIRD_PARTY_COOKIES] ?: true,
             blockPopups = prefs[Keys.BLOCK_POPUPS] ?: true,
             blockWebRtcMediaAuto = prefs[Keys.BLOCK_WEBRTC_AUTO] ?: false,
-            fingerprintingHardening = prefs[Keys.FINGERPRINTING_HARDENING] ?: false,
-            secureDnsLabel = prefs[Keys.SECURE_DNS_LABEL] ?: "System Private DNS (DoT)",
+            fingerprintingHardening = prefs[Keys.FINGERPRINTING_HARDENING] ?: true,
+            secureDnsLabel = prefs[Keys.SECURE_DNS_LABEL] ?: "Cloudflare (1.1.1.1)",
+            dohProvider = prefs[Keys.DOH_PROVIDER]?.let { runCatching { DohProvider.valueOf(it) }.getOrNull() } ?: DohProvider.CLOUDFLARE,
+            dohCustomUrl = prefs[Keys.DOH_CUSTOM_URL] ?: "",
+            dynamicColor = prefs[Keys.DYNAMIC_COLOR] ?: false,
             autoClearPrivateOnExit = prefs[Keys.AUTO_CLEAR_PRIVATE] ?: true,
             javascriptEnabled = prefs[Keys.JAVASCRIPT_ENABLED] ?: true,
             backgroundTabThrottling = prefs[Keys.BG_TAB_THROTTLING] ?: true,
@@ -140,6 +147,9 @@ class PreferencesRepository(private val context: Context) {
             prefs[Keys.BLOCK_WEBRTC_AUTO] = s.blockWebRtcMediaAuto
             prefs[Keys.FINGERPRINTING_HARDENING] = s.fingerprintingHardening
             prefs[Keys.SECURE_DNS_LABEL] = s.secureDnsLabel
+            prefs[Keys.DOH_PROVIDER] = s.dohProvider.name
+            prefs[Keys.DOH_CUSTOM_URL] = s.dohCustomUrl
+            prefs[Keys.DYNAMIC_COLOR] = s.dynamicColor
             prefs[Keys.AUTO_CLEAR_PRIVATE] = s.autoClearPrivateOnExit
             prefs[Keys.JAVASCRIPT_ENABLED] = s.javascriptEnabled
             prefs[Keys.BG_TAB_THROTTLING] = s.backgroundTabThrottling
@@ -184,6 +194,9 @@ class PreferencesRepository(private val context: Context) {
             put("blockPopups", s.blockPopups)
             put("fingerprintingHardening", s.fingerprintingHardening)
             put("javascriptEnabled", s.javascriptEnabled)
+            put("dohProvider", s.dohProvider.name)
+            put("dohCustomUrl", s.dohCustomUrl)
+            put("dynamicColor", s.dynamicColor)
         }.toString(2)
     }
 
@@ -215,7 +228,10 @@ class PreferencesRepository(private val context: Context) {
             blockThirdPartyCookies = obj.optBoolean("blockThirdPartyCookies", base.blockThirdPartyCookies),
             blockPopups = obj.optBoolean("blockPopups", base.blockPopups),
             fingerprintingHardening = obj.optBoolean("fingerprintingHardening", base.fingerprintingHardening),
-            javascriptEnabled = obj.optBoolean("javascriptEnabled", base.javascriptEnabled)
+            javascriptEnabled = obj.optBoolean("javascriptEnabled", base.javascriptEnabled),
+            dohProvider = obj.optString("dohProvider").let { runCatching { DohProvider.valueOf(it) }.getOrNull() } ?: base.dohProvider,
+            dohCustomUrl = obj.optString("dohCustomUrl", base.dohCustomUrl),
+            dynamicColor = obj.optBoolean("dynamicColor", base.dynamicColor)
         )
         saveSettings(imported)
         true
