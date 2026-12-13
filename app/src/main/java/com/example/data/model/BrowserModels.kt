@@ -43,17 +43,20 @@ enum class SearchEnginePreset(
 
 data class RuntimeEngineInfo(
     val engineType: String,
-    val isNativeChromiumLinked: Boolean,
-    val webViewPackage: String,
-    val runtimeChromiumVersion: String,
-    val blinkVersion: String,
-    val v8Version: String,
+    val geckoviewVersion: String,
+    val userAgent: String,
     val buildChannel: String,
     val buildDate: String,
-    val pinnedTargetVersion: String,
-    val pinnedTargetBranch: String,
-    val pinnedTargetBaseCommit: String
+    val appVersion: String
 )
+
+enum class DohProvider(val label: String, val uri: String) {
+    CLOUDFLARE("Cloudflare (1.1.1.1)", "https://cloudflare-dns.com/dns-query"),
+    QUAD9("Quad9", "https://dns.quad9.net/dns-query"),
+    NEXTDNS("NextDNS", "https://dns.nextdns.io/dns-query"),
+    CUSTOM("Custom DoH URL", ""),
+    OFF("Off (system DNS)", "")
+}
 
 enum class WallpaperPreset(
     val id: String,
@@ -152,7 +155,7 @@ data class BrowserSettings(
     val wallpaperBlurDp: Float = 0f,
     val cardOpacity: Float = 0.78f,
     val animatedStarfield: Boolean = false,
-    val searchEngine: SearchEnginePreset = SearchEnginePreset.GOOGLE,
+    val searchEngine: SearchEnginePreset = SearchEnginePreset.DUCKDUCKGO,
     val customSearchUrl: String = "https://www.google.com/search?q=%s",
     val startupBehavior: StartupBehavior = StartupBehavior.RESTORE_SESSION,
     val defaultDesktopMode: Boolean = false,
@@ -166,8 +169,11 @@ data class BrowserSettings(
     val blockThirdPartyCookies: Boolean = true,
     val blockPopups: Boolean = true,
     val blockWebRtcMediaAuto: Boolean = false,
-    val fingerprintingHardening: Boolean = false,
-    val secureDnsLabel: String = "System Private DNS (DoT)",
+    val fingerprintingHardening: Boolean = true,
+    val secureDnsLabel: String = "Cloudflare (1.1.1.1)",
+    val dohProvider: DohProvider = DohProvider.CLOUDFLARE,
+    val dohCustomUrl: String = "",
+    val dynamicColor: Boolean = false,
     val autoClearPrivateOnExit: Boolean = true,
     val javascriptEnabled: Boolean = true,
     val backgroundTabThrottling: Boolean = true,
