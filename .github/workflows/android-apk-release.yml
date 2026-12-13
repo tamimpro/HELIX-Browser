@@ -1,4 +1,4 @@
-name: Helix Browser Android Shell CI & Engine Gate
+name: Helix Browser GeckoView CI
 
 on:
   push:
@@ -57,72 +57,73 @@ jobs:
           fi
           chmod +x ./gradlew
 
-      - name: Verify Pinned Chromium Metadata Consistency
+      - name: Verify Pinned GeckoView Version Consistency
         run: |
-          PIN_VER=$(python3 -c "import json; print(json.load(open('chromium/pin.json'))['chromium_version'])")
-          echo "Pinned upstream stable Chromium target: $PIN_VER"
-          grep -q "$PIN_VER" app/build.gradle.kts || {
-            echo "::error::app/build.gradle.kts PINNED_CHROMIUM_VERSION does not match chromium/pin.json ($PIN_VER)"
+          GV_VER=$(grep -o 'geckoview = "[^"]*"' gradle/libs.versions.toml | cut -d'"' -f2)
+          echo "Pinned GeckoView release: $GV_VER"
+          grep -q "$GV_VER" app/build.gradle.kts || {
+            echo "::error::app/build.gradle.kts GECKOVIEW_VERSION does not match gradle/libs.versions.toml ($GV_VER)"
             exit 1
           }
 
       - name: Run JVM Unit & Robolectric Tests
         run: ./gradlew :app:testDebugUnitTest --stacktrace
 
-      - name: Build WebView Dev Shell APK
+      - name: Build GeckoView APK
         run: ./gradlew :app:assembleDebug --stacktrace
 
-      - name: Package Dev Shell Artifact & Checksums
+      - name: Package APK Artifact & Checksums
         run: |
           mkdir -p dist
-          cp app/build/outputs/apk/debug/app-debug.apk "dist/helix-browser-webview-dev.apk"
-          (cd dist && sha256sum helix-browser-webview-dev.apk > SHA256SUMS.txt)
+          APK=$(ls app/build/outputs/apk/debug/app-arm64-v8a-debug.apk 2>/dev/null || ls app/build/outputs/apk/debug/app-debug.apk)
+          cp "$APK" "dist/helix-browser-geckoview.apk"
+          (cd dist && sha256sum helix-browser-geckoview.apk > SHA256SUMS.txt)
           ls -lh dist/
           cat dist/SHA256SUMS.txt
 
-      - name: Upload WebView Dev APK Artifact
+      - name: Upload GeckoView APK Artifact
         uses: actions/upload-artifact@v6
         with:
-          name: helix-webview-dev-${{ github.run_number }}
+          name: helix-geckoview-${{ github.run_number }}
           path: dist/*
           retention-days: 14
 
-      - name: Update Rolling Pre-Release Tag (webview-dev-latest)
+      - name: Update Rolling Pre-Release Tag (geckoview-dev-latest)
         if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master'))
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git tag -f webview-dev-latest "${GITHUB_SHA}"
-          git push origin -f refs/tags/webview-dev-latest
+          git tag -f geckoview-dev-latest "${GITHUB_SHA}"
+          git push origin -f refs/tags/geckoview-dev-latest
 
-      - name: Publish WebView Dev Preview APK to GitHub Releases
+      - name: Publish GeckoView APK to GitHub Releases
         if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master'))
         uses: softprops/action-gh-release@v3
         with:
-          tag_name: webview-dev-latest
-          name: Helix Browser Dev Preview (WebView Shell)
+          tag_name: geckoview-dev-latest
+          name: Helix Browser Dev Preview (GeckoView)
           prerelease: true
           generate_release_notes: false
           body: |
             ### Download Installable Android APK
-            Download **`helix-browser-webview-dev.apk`** from **Assets** below to install on your Android device.
+            Download **`helix-browser-geckoview.apk`** from **Assets** below to install on your Android device.
 
             - **Commit:** `${{ github.sha }}`
             - **Build Run:** `#${{ github.run_number }}`
-            - **Runtime Engine in this APK:** Android System WebView (Dev Preview Shell)
-            - **Pinned Native Chromium Target:** `159.0.8154.58` (`refs/branch-heads/8154`) — *not compiled into this WebView shell APK*
+            - **Runtime Engine in this APK:** Mozilla GeckoView (Firefox engine), bundled
+            - **Pinned GeckoView Release:** `162.0.20261204170453` (arm64-v8a)
 
-            > **Note:** This pre-release provides an installable APK for testing the Helix Browser Android UI, Google default search, Settings, tabs, bookmarks, privacy shield, and About Helix runtime diagnostics. Full native Chromium `159.0.8154.58` compilation and Chrome Web Store / Muse from Meta extension support require running the self-hosted `chromium-native-engine-staged.yml` workflow.
+            > **Note:** Helix now runs on GeckoView, the Firefox engine. Pages render like Firefox, private tabs are truly isolated, tracking protection is strict by default, DNS is encrypted (DoH), and real Firefox add-ons such as uBlock Origin can be installed from Mozilla Add-ons. Chrome extensions cannot run in this engine. WebView logins from older builds do not carry over; sign in to sites again once.
           files: |
-            dist/helix-browser-webview-dev.apk
+            dist/helix-browser-geckoview.apk
             dist/SHA256SUMS.txt
 
-      - name: Production Native Chromium Release Gate (Tags Only)
+      - name: Production GeckoView Release Gate (Tags Only)
         if: startsWith(github.ref, 'refs/tags/v')
         run: |
-          APK_PATH="app/build/outputs/apk/debug/app-debug.apk"
-          echo "Inspecting APK for native Chromium engine binaries (libchrome.so / libmonochrome.so)..."
-          if ! unzip -l "$APK_PATH" | grep -Eq "lib/.*/lib(chrome|monochrome|chromium).*\.so"; then
-            echo "::error::Production release blocked: this APK uses Android System WebView and does not bundle the compiled native Chromium engine pinned in chromium/pin.json. Run the self-hosted chromium-native-engine-staged.yml workflow to build and publish a genuine native Chromium release."
+          APK_PATH=$(ls app/build/outputs/apk/debug/app-arm64-v8a-debug.apk 2>/dev/null || ls app/build/outputs/apk/debug/app-debug.apk)
+          echo "Inspecting APK for Gecko engine binaries (libxul.so)..."
+          if ! unzip -l "$APK_PATH" | grep -Eq "lib/.*/libxul\.so"; then
+            echo "::error::Production release blocked: this APK does not bundle the Gecko engine (libxul.so missing). Check the GeckoView dependency and ABI splits."
             exit 1
           fi
