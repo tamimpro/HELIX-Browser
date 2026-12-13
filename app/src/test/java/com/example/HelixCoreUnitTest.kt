@@ -14,19 +14,47 @@ import org.junit.Test
 class HelixCoreUnitTest {
 
     @Test
-    fun defaultSearchEngineIsGoogle() {
+    fun defaultSearchEngineIsDuckDuckGo() {
         val defaults = BrowserSettings()
-        assertEquals(SearchEnginePreset.GOOGLE, defaults.searchEngine)
-        assertEquals("https://www.google.com/search?q=%s", defaults.searchEngine.searchUrlTemplate)
+        assertEquals(SearchEnginePreset.DUCKDUCKGO, defaults.searchEngine)
+        assertEquals("https://duckduckgo.com/?q=%s", defaults.searchEngine.searchUrlTemplate)
         assertFalse(defaults.animatedStarfield)
     }
 
     @Test
-    fun pinnedChromiumMetadataMatchesExpectedStableRelease() {
-        assertEquals("159.0.8154.58", BuildConfig.PINNED_CHROMIUM_VERSION)
-        assertEquals("refs/branch-heads/8154", BuildConfig.PINNED_CHROMIUM_BRANCH)
-        assertEquals("5abc82b75a12aba2070f008c93349d463e81dc10", BuildConfig.PINNED_CHROMIUM_BASE_COMMIT)
-        assertEquals("android_system_webview", BuildConfig.ENGINE_FLAVOR)
+    fun geckoviewEngineMetadataIsPinned() {
+        assertEquals("162.0.20261204170453", BuildConfig.GECKOVIEW_VERSION)
+        assertEquals("geckoview", BuildConfig.ENGINE_FLAVOR)
+        assertEquals("geckoview-dev", BuildConfig.BUILD_CHANNEL)
+    }
+
+    @Test
+    fun privacyDefaultsAreStrict() {
+        val defaults = BrowserSettings()
+        assertTrue(defaults.trackerBlockEnabled)
+        assertTrue(defaults.httpsFirstEnabled)
+        assertTrue(defaults.blockThirdPartyCookies)
+        assertTrue(defaults.fingerprintingHardening)
+        assertEquals(
+            com.example.data.model.DohProvider.CLOUDFLARE,
+            defaults.dohProvider
+        )
+    }
+
+    @Test
+    fun resolveInputBuildsSearchAndDomainUrls() {
+        assertEquals(
+            "https://example.com/page",
+            com.example.browser.BrowserEngineManager.resolveInputToUrl(
+                "example.com/page", "https://duckduckgo.com/?q=%s", true
+            )
+        )
+        assertEquals(
+            "https://duckduckgo.com/?q=hello%20world",
+            com.example.browser.BrowserEngineManager.resolveInputToUrl(
+                "hello world", "https://duckduckgo.com/?q=%s", true
+            )
+        )
     }
 
     @Test
