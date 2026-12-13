@@ -1112,7 +1112,9 @@ class BrowserEngineManager(
             val trimmed = input.trim()
             if (trimmed.isEmpty()) return ""
             if (trimmed.startsWith("helix://")) return trimmed
-            if (URLUtil.isValidUrl(trimmed)) return trimmed
+            if (trimmed.startsWith("http://") || trimmed.startsWith("https://") ||
+                trimmed.startsWith("about:") || trimmed.startsWith("data:")
+            ) return trimmed
             val looksLikeDomain = !trimmed.contains(" ") &&
                 (trimmed.contains(".") || trimmed.startsWith("localhost")) &&
                 !trimmed.startsWith(".")
@@ -1120,7 +1122,8 @@ class BrowserEngineManager(
                 val scheme = if (httpsFirst && !trimmed.startsWith("localhost")) "https://" else "http://"
                 "$scheme$trimmed"
             } else {
-                val encoded = Uri.encode(trimmed)
+                val encoded = java.net.URLEncoder.encode(trimmed, "UTF-8")
+                    .replace("+", "%20")
                 if (searchTemplate.contains("%s")) {
                     searchTemplate.replace("%s", encoded)
                 } else {
