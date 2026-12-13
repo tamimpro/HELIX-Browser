@@ -9,10 +9,8 @@ import android.content.Intent
 import android.os.Bundle
 import android.provider.Settings as AndroidSettings
 import android.speech.RecognizerIntent
-import android.view.View
 import android.view.ViewGroup
-import android.webkit.PermissionRequest
-import android.webkit.WebChromeClient
+import android.view.WindowManager
 import android.widget.FrameLayout
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -38,6 +36,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -46,22 +45,22 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.browser.BrowserViewModel
 import com.example.data.model.OverlayScreen
 import com.example.data.model.ToolbarPosition
 import com.example.data.model.WallpaperPreset
-import com.example.extensions.ExtensionRecord
-import com.example.ui.components.ExtensionSidePanelOverlay
 import com.example.ui.screens.BookmarksScreen
 import com.example.ui.screens.BrowserMenuSheet
 import com.example.ui.screens.CosmicHomepageScreen
 import com.example.ui.screens.DownloadsScreen
-import com.example.ui.screens.ExtensionManagerScreen
+import com.example.ui.screens.AddOnManagerScreen
 import com.example.ui.screens.FindInPageBar
 import com.example.ui.screens.HelixBrowserBar
 import com.example.ui.screens.HistoryScreen
@@ -119,9 +118,12 @@ private fun HelixBrowserRoot(viewModel: BrowserViewModel) {
     val downloads by viewModel.downloads.collectAsStateWithLifecycle()
     val adBlockRules by viewModel.adBlockRules.collectAsStateWithLifecycle()
     val shieldStats by viewModel.shieldStats.collectAsStateWithLifecycle()
-    val extensions by viewModel.installedExtensions.collectAsStateWithLifecycle()
+    val addOns by viewModel.addOns.collectAsStateWithLifecycle()
+    val addOnsLoading by viewModel.addOnsLoading.collectAsStateWithLifecycle()
+    val pendingPrompt by viewModel.pendingPrompt.collectAsStateWithLifecycle()
+    val fullscreen by viewModel.fullscreen.collectAsStateWithLifecycle()
+    val contextMenu by viewModel.contextMenu.collectAsStateWithLifecycle()
     val overlayScreen by viewModel.overlayScreen.collectAsStateWithLifecycle()
-    val sidePanelState by viewModel.sidePanelState.collectAsStateWithLifecycle()
     val readerArticle by viewModel.readerArticle.collectAsStateWithLifecycle()
     val findBarVisible by viewModel.findBarVisible.collectAsStateWithLifecycle()
     val findMatchInfo by viewModel.findMatchInfo.collectAsStateWithLifecycle()
@@ -147,14 +149,38 @@ private fun HelixBrowserRoot(viewModel: BrowserViewModel) {
     }
 
     var showMenuSheet by remember { mutableStateOf(false) }
-    var fullscreenView by remember { mutableStateOf<View?>(null) }
-    var fullscreenCallback by remember { mutableStateOf<WebChromeClient.CustomViewCallback?>(null) }
     val snackbarHostState = remember { SnackbarHostState() }
 
+    // File upload: Gecko asks, Android document picker answers.
+    var filePromptResult by remember { mutableStateOf<((List<android.net.Uri>) -> Unit)?>(null) }
+    val filePickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        filePromptResult?.invoke(uris)
+        filePromptResult = null
+    }
     LaunchedEffect(Unit) {
-        viewModel.engineManager.onFullscreenChanged = { view, cb ->
-            fullscreenView = view
-            fullscreenCallback = cb
+        viewModel.engineManager.onFilePromptRequested = { mimeTypes, _, result ->
+            filePromptResult = result
+            runCatching { filePickerLauncher.launch(mimeTypes) }
+                .onFailure {
+                    filePromptResult = null
+                    result(emptyList())
+                }
+        }
+        viewModel.refreshAddOns()
+    }
+
+    // Screenshot protection while a private tab is active.
+    val activity = context as? android.app.Activity
+    DisposableEffect(activeTab.isPrivate) {
+        if (activeTab.isPrivate) {
+            activity?.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        } else {
+            activity?.window?.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        }
+        onDispose {
+            activity?.window?.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
         }
     }
 
@@ -180,12 +206,6 @@ private fun HelixBrowserRoot(viewModel: BrowserViewModel) {
             }
             viewModel.showToast("Wallpaper updated")
         }
-    }
-
-    val extensionPicker = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument()
-    ) { uri ->
-        if (uri != null) viewModel.installExtensionPackage(uri)
     }
 
     val exportBookmarksLauncher = rememberLauncherForActivityResult(
@@ -280,11 +300,9 @@ private fun HelixBrowserRoot(viewModel: BrowserViewModel) {
         }
     }
 
-    BackHandler(enabled = fullscreenView != null || (!activeTab.isHomepage && overlayScreen == OverlayScreen.NONE)) {
-        if (fullscreenView != null) {
-            fullscreenCallback?.onCustomViewHidden()
-            fullscreenView = null
-            fullscreenCallback = null
+    BackHandler(enabled = fullscreen || (!activeTab.isHomepage && overlayScreen == OverlayScreen.NONE)) {
+        if (fullscreen) {
+            viewModel.exitFullscreen()
         } else if (!viewModel.engineManager.goBack(activeTab.id)) {
             viewModel.navigateToHome()
         }
@@ -294,22 +312,9 @@ private fun HelixBrowserRoot(viewModel: BrowserViewModel) {
         themeMode = effectiveSettings.themeMode,
         amoledBlack = effectiveSettings.amoledBlack,
         accentPalette = effectiveSettings.accentPalette,
-        isPrivateMode = activeTab.isPrivate
+        isPrivateMode = activeTab.isPrivate,
+        dynamicColor = effectiveSettings.dynamicColor
     ) {
-        if (fullscreenView != null) {
-            AndroidView(
-                factory = { ctx ->
-                    FrameLayout(ctx).apply {
-                        fullscreenView?.let { v ->
-                            (v.parent as? ViewGroup)?.removeView(v)
-                            addView(v)
-                        }
-                    }
-                },
-                modifier = Modifier.fillMaxSize()
-            )
-            return@HelixBrowserTheme
-        }
 
         val isBottomBar = effectiveSettings.toolbarPosition == ToolbarPosition.BOTTOM
 
@@ -337,7 +342,7 @@ private fun HelixBrowserRoot(viewModel: BrowserViewModel) {
                             onGoHome = { viewModel.navigateToHome() },
                             onOpenTabs = { viewModel.setOverlay(OverlayScreen.TABS) },
                             onOpenShield = { viewModel.setOverlay(OverlayScreen.PRIVACY_SHIELD) },
-                            onToggleExtensionPanel = { viewModel.openExtensionSidePanel() },
+                            onToggleExtensionPanel = { viewModel.setOverlay(OverlayScreen.EXTENSIONS) },
                             onOpenMenu = { showMenuSheet = true },
                             onVoiceSearch = { triggerVoiceSearch() }
                         )
@@ -374,7 +379,7 @@ private fun HelixBrowserRoot(viewModel: BrowserViewModel) {
                         onGoHome = { viewModel.navigateToHome() },
                         onOpenTabs = { viewModel.setOverlay(OverlayScreen.TABS) },
                         onOpenShield = { viewModel.setOverlay(OverlayScreen.PRIVACY_SHIELD) },
-                        onToggleExtensionPanel = { viewModel.openExtensionSidePanel() },
+                        onToggleExtensionPanel = { viewModel.setOverlay(OverlayScreen.EXTENSIONS) },
                         onOpenMenu = { showMenuSheet = true },
                         onVoiceSearch = { triggerVoiceSearch() }
                     )
@@ -405,42 +410,30 @@ private fun HelixBrowserRoot(viewModel: BrowserViewModel) {
                     AndroidView(
                         factory = { ctx ->
                             FrameLayout(ctx).apply {
-                                val wv = viewModel.engineManager.getOrCreateWebView(
+                                val geckoView = viewModel.engineManager.getOrCreateView(
                                     ctx, activeTab.id, activeTab.isPrivate, activeTab.isDesktopMode
                                 )
-                                (wv.parent as? ViewGroup)?.removeView(wv)
-                                addView(wv, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
-                                if (wv.url.isNullOrBlank() && activeTab.url.isNotBlank()) {
+                                (geckoView.parent as? ViewGroup)?.removeView(geckoView)
+                                addView(geckoView, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+                                if (!viewModel.engineManager.hasLoaded(activeTab.id) && activeTab.url.isNotBlank()) {
                                     viewModel.engineManager.loadUrl(activeTab.id, activeTab.url)
                                 }
                             }
                         },
                         update = { container ->
-                            val wv = viewModel.engineManager.getOrCreateWebView(
+                            val geckoView = viewModel.engineManager.getOrCreateView(
                                 container.context, activeTab.id, activeTab.isPrivate, activeTab.isDesktopMode
                             )
-                            if (container.getChildAt(0) !== wv) {
+                            if (container.getChildAt(0) !== geckoView) {
                                 container.removeAllViews()
-                                (wv.parent as? ViewGroup)?.removeView(wv)
-                                container.addView(wv, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+                                (geckoView.parent as? ViewGroup)?.removeView(geckoView)
+                                container.addView(geckoView, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
                             }
-                            if (wv.url.isNullOrBlank() && activeTab.url.isNotBlank()) {
+                            if (!viewModel.engineManager.hasLoaded(activeTab.id) && activeTab.url.isNotBlank()) {
                                 viewModel.engineManager.loadUrl(activeTab.id, activeTab.url)
                             }
                         },
                         modifier = Modifier.fillMaxSize()
-                    )
-                }
-
-                if (overlayScreen == OverlayScreen.NONE) {
-                    ExtensionSidePanelOverlay(
-                        panelState = sidePanelState,
-                        animationsEnabled = effectiveAnimations,
-                        floatingBubbleEnabled = effectiveSettings.floatingExtensionButtonEnabled,
-                        installedExtensions = extensions,
-                        extensionBridge = viewModel.extensionBridge,
-                        onSetMode = { viewModel.setSidePanelMode(it) },
-                        onOpenExtensionManager = { viewModel.setOverlay(OverlayScreen.EXTENSIONS) }
                     )
                 }
 
@@ -504,14 +497,23 @@ private fun HelixBrowserRoot(viewModel: BrowserViewModel) {
                     onClearAll = { viewModel.clearDownloads() },
                     onBack = { viewModel.setOverlay(OverlayScreen.NONE) }
                 )
-                OverlayScreen.EXTENSIONS -> ExtensionManagerScreen(
-                    extensions = extensions,
-                    onInstallCrxOrZip = { extensionPicker.launch(arrayOf("*/*")) },
-                    onOpenChromeWebStore = { viewModel.navigateActiveTab(ExtensionRecord.CHROME_WEBSTORE_URL) },
-                    onToggleEnabled = { id, en -> viewModel.setExtensionEnabled(id, en) },
-                    onToggleAllSites = { id, all -> viewModel.setExtensionAllSites(id, all) },
-                    onOpenInSidePanel = { viewModel.openExtensionSidePanel(it) },
-                    onUninstall = { viewModel.uninstallExtension(it) },
+                OverlayScreen.EXTENSIONS -> AddOnManagerScreen(
+                    addOns = addOns,
+                    isLoading = addOnsLoading,
+                    onInstallUBlock = { viewModel.installUBlockOrigin() },
+                    onInstallFromUrl = { viewModel.installAddOnFromUrl(it) },
+                    onOpenAmo = {
+                        viewModel.createNewTab(
+                            url = BrowserViewModel.AMO_URL,
+                            isPrivate = false,
+                            switchTo = true
+                        )
+                    },
+                    onToggleEnabled = { id, en -> viewModel.setAddOnEnabled(id, en) },
+                    onOpenOptions = { url ->
+                        viewModel.createNewTab(url = url, isPrivate = false, switchTo = true)
+                    },
+                    onUninstall = { viewModel.uninstallAddOn(it) },
                     onBack = { viewModel.setOverlay(OverlayScreen.NONE) }
                 )
                 OverlayScreen.PRIVACY_SHIELD -> {
@@ -589,9 +591,10 @@ private fun HelixBrowserRoot(viewModel: BrowserViewModel) {
                 text = {
                     val readable = req.resources.joinToString(", ") {
                         when (it) {
-                            PermissionRequest.RESOURCE_VIDEO_CAPTURE -> "Camera"
-                            PermissionRequest.RESOURCE_AUDIO_CAPTURE -> "Microphone"
+                            "CAMERA" -> "Camera"
+                            "MICROPHONE" -> "Microphone"
                             "LOCATION" -> "Location"
+                            "NOTIFICATIONS" -> "Notifications"
                             else -> it
                         }
                     }
@@ -600,14 +603,19 @@ private fun HelixBrowserRoot(viewModel: BrowserViewModel) {
                 confirmButton = {
                     Button(onClick = {
                         val androidPerms = mutableListOf<String>()
-                        if (req.resources.contains(PermissionRequest.RESOURCE_VIDEO_CAPTURE)) {
+                        if (req.resources.contains("CAMERA")) {
                             androidPerms.add(Manifest.permission.CAMERA)
                         }
-                        if (req.resources.contains(PermissionRequest.RESOURCE_AUDIO_CAPTURE)) {
+                        if (req.resources.contains("MICROPHONE")) {
                             androidPerms.add(Manifest.permission.RECORD_AUDIO)
                         }
                         if (req.resources.contains("LOCATION")) {
                             androidPerms.add(Manifest.permission.ACCESS_FINE_LOCATION)
+                        }
+                        if (req.resources.contains("NOTIFICATIONS") &&
+                            android.os.Build.VERSION.SDK_INT >= 33
+                        ) {
+                            androidPerms.add(Manifest.permission.POST_NOTIFICATIONS)
                         }
                         if (androidPerms.isNotEmpty()) {
                             runtimePermLauncher.launch(androidPerms.toTypedArray())
@@ -618,6 +626,152 @@ private fun HelixBrowserRoot(viewModel: BrowserViewModel) {
                 },
                 dismissButton = {
                     TextButton(onClick = { viewModel.resolveWebPermission(false) }) { Text("Deny") }
+                }
+            )
+        }
+
+        var showEngineNotice by remember {
+            mutableStateOf(
+                !context.getSharedPreferences("helix_engine", Context.MODE_PRIVATE)
+                    .getBoolean("gecko_notice_shown", false)
+            )
+        }
+        if (showEngineNotice) {
+            AlertDialog(
+                onDismissRequest = { showEngineNotice = false },
+                title = { Text("Helix now runs on Firefox engine") },
+                text = {
+                    Text(
+                        "Pages now render with Mozilla GeckoView, private tabs are truly " +
+                            "isolated, and real Firefox add-ons like uBlock Origin work. " +
+                            "Bookmarks, history and settings are kept. Site logins from the " +
+                            "old engine do not carry over, so sign in to your sites once again."
+                    )
+                },
+                confirmButton = {
+                    Button(onClick = {
+                        context.getSharedPreferences("helix_engine", Context.MODE_PRIVATE)
+                            .edit().putBoolean("gecko_notice_shown", true).apply()
+                        showEngineNotice = false
+                    }) { Text("Got it") }
+                }
+            )
+        }
+
+        pendingPrompt?.let { prompt ->
+            var input by remember(prompt) { mutableStateOf(prompt.defaultValue) }
+            AlertDialog(
+                onDismissRequest = { viewModel.resolvePrompt(false) },
+                title = { Text(prompt.title) },
+                text = {
+                    Column {
+                        if (prompt.message.isNotBlank()) {
+                            Text(prompt.message)
+                        }
+                        when (prompt.kind) {
+                            com.example.browser.PendingPrompt.Kind.TEXT,
+                            com.example.browser.PendingPrompt.Kind.DATE_TIME,
+                            com.example.browser.PendingPrompt.Kind.COLOR -> {
+                                OutlinedTextField(
+                                    value = input,
+                                    onValueChange = { input = it },
+                                    singleLine = true,
+                                    modifier = Modifier.padding(top = 12.dp)
+                                )
+                            }
+                            com.example.browser.PendingPrompt.Kind.AUTH -> {
+                                OutlinedTextField(
+                                    value = input,
+                                    onValueChange = { input = it },
+                                    label = { Text("Password") },
+                                    singleLine = true,
+                                    visualTransformation = PasswordVisualTransformation(),
+                                    modifier = Modifier.padding(top = 12.dp)
+                                )
+                            }
+                            com.example.browser.PendingPrompt.Kind.CHOICE -> {
+                                prompt.options.forEach { option ->
+                                    TextButton(
+                                        onClick = { viewModel.resolvePrompt(true, option) }
+                                    ) { Text(option) }
+                                }
+                            }
+                            else -> Unit
+                        }
+                    }
+                },
+                confirmButton = {
+                    if (prompt.kind != com.example.browser.PendingPrompt.Kind.CHOICE) {
+                        Button(onClick = { viewModel.resolvePrompt(true, input) }) {
+                            Text(
+                                when (prompt.kind) {
+                                    com.example.browser.PendingPrompt.Kind.ALERT -> "OK"
+                                    com.example.browser.PendingPrompt.Kind.BEFORE_UNLOAD -> "Leave"
+                                    else -> "OK"
+                                }
+                            )
+                        }
+                    }
+                },
+                dismissButton = {
+                    if (prompt.kind != com.example.browser.PendingPrompt.Kind.ALERT) {
+                        TextButton(onClick = { viewModel.resolvePrompt(false) }) {
+                            Text(
+                                if (prompt.kind ==
+                                    com.example.browser.PendingPrompt.Kind.BEFORE_UNLOAD
+                                ) "Stay" else "Cancel"
+                            )
+                        }
+                    }
+                }
+            )
+        }
+
+        contextMenu?.let { menu ->
+            AlertDialog(
+                onDismissRequest = { viewModel.dismissContextMenu() },
+                title = { Text(menu.linkText?.takeIf { it.isNotBlank() } ?: "Link") },
+                text = {
+                    Column {
+                        val target = menu.linkUri ?: menu.srcUri.orEmpty()
+                        Text(target)
+                        if (menu.linkUri != null) {
+                            TextButton(onClick = {
+                                viewModel.dismissContextMenu()
+                                viewModel.createNewTab(
+                                    url = menu.linkUri,
+                                    isPrivate = activeTab.isPrivate,
+                                    switchTo = true
+                                )
+                            }) { Text("Open in new tab") }
+                            TextButton(onClick = {
+                                viewModel.dismissContextMenu()
+                                val cb = context.getSystemService(
+                                    Context.CLIPBOARD_SERVICE
+                                ) as ClipboardManager
+                                cb.setPrimaryClip(ClipData.newPlainText("URL", menu.linkUri))
+                                viewModel.showToast("Link copied")
+                            }) { Text("Copy link") }
+                            TextButton(onClick = {
+                                viewModel.dismissContextMenu()
+                                shareUrl(menu.linkUri)
+                            }) { Text("Share link") }
+                        }
+                        if (menu.srcUri != null) {
+                            TextButton(onClick = {
+                                viewModel.dismissContextMenu()
+                                viewModel.createNewTab(
+                                    url = menu.srcUri,
+                                    isPrivate = activeTab.isPrivate,
+                                    switchTo = true
+                                )
+                            }) { Text("Open image") }
+                        }
+                    }
+                },
+                confirmButton = {},
+                dismissButton = {
+                    TextButton(onClick = { viewModel.dismissContextMenu() }) { Text("Close") }
                 }
             )
         }
