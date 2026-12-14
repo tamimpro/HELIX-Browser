@@ -9,11 +9,11 @@ import android.net.Uri
 import android.os.Build
 import com.example.MainActivity
 import com.example.R
-import com.example.data.model.HELIX_TUBE_NAME
-import com.example.data.model.HELIX_TUBE_URL
+import com.example.data.model.YOUTUBE_NAME
+import com.example.data.model.YOUTUBE_URL
 
 /**
- * Home screen shortcuts: HelixTube and any site the user pins.
+ * Home screen shortcuts: YouTube and any site the user pins.
  * Every call is guarded; a launcher that refuses shortcuts never crashes us.
  */
 object ShortcutHelper {
@@ -49,8 +49,8 @@ object ShortcutHelper {
         }
     }
 
-    fun requestPinHelixTube(context: Context): Boolean =
-        requestPinShortcut(context, "helixtube", HELIX_TUBE_NAME, HELIX_TUBE_URL)
+    fun requestPinYouTube(context: Context): Boolean =
+        requestPinShortcut(context, "youtube", YOUTUBE_NAME, YOUTUBE_URL)
 
     fun requestPinSite(context: Context, title: String, url: String): Boolean {
         val label = title.ifBlank {
@@ -60,14 +60,14 @@ object ShortcutHelper {
         return requestPinShortcut(context, id, label, url)
     }
 
-    /** Long-press app icon shortcuts: HelixTube first, then Google. */
+    /** Long-press app icon shortcuts: YouTube first, then Google. */
     fun publishDynamicShortcuts(context: Context) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N_MR1) return
         SafeCall.safeRun("dynamic-shortcuts") {
             val manager = context.getSystemService(ShortcutManager::class.java)
                 ?: return@safeRun
             manager.dynamicShortcuts = listOf(
-                shortcutInfo(context, "helixtube", HELIX_TUBE_NAME, HELIX_TUBE_URL),
+                shortcutInfo(context, "youtube", YOUTUBE_NAME, YOUTUBE_URL),
                 shortcutInfo(context, "google", "Google", "https://www.google.com")
             )
         }
