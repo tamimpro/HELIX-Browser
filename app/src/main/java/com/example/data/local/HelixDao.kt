@@ -15,6 +15,9 @@ interface ShortcutDao {
     @Query("SELECT COUNT(*) FROM shortcuts")
     suspend fun count(): Int
 
+    @Query("SELECT * FROM shortcuts ORDER BY sortOrder ASC, id ASC")
+    suspend fun getAllOnce(): List<ShortcutEntity>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertAll(items: List<ShortcutEntity>)
 

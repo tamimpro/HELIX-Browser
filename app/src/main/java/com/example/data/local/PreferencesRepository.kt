@@ -60,6 +60,7 @@ class PreferencesRepository(private val context: Context) {
         val BLOCK_THIRD_PARTY_COOKIES = booleanPreferencesKey("block_third_party_cookies")
         val BLOCK_POPUPS = booleanPreferencesKey("block_popups")
         val BLOCK_WEBRTC_AUTO = booleanPreferencesKey("block_webrtc_auto")
+        val WEBRTC_ENABLED = booleanPreferencesKey("webrtc_enabled")
         val FINGERPRINTING_HARDENING = booleanPreferencesKey("fingerprinting_hardening")
         val PRIVACY_LEVEL = stringPreferencesKey("privacy_level")
         val ROUND2_DEFAULTS_APPLIED = booleanPreferencesKey("round2_defaults_applied")
@@ -105,6 +106,7 @@ class PreferencesRepository(private val context: Context) {
             blockThirdPartyCookies = prefs[Keys.BLOCK_THIRD_PARTY_COOKIES] ?: true,
             blockPopups = prefs[Keys.BLOCK_POPUPS] ?: true,
             blockWebRtcMediaAuto = prefs[Keys.BLOCK_WEBRTC_AUTO] ?: false,
+            webRtcEnabled = prefs[Keys.WEBRTC_ENABLED] ?: false,
             fingerprintingHardening = prefs[Keys.FINGERPRINTING_HARDENING] ?: false,
             privacyLevel = prefs[Keys.PRIVACY_LEVEL]?.let { runCatching { PrivacyLevel.valueOf(it) }.getOrNull() } ?: PrivacyLevel.BALANCED,
             secureDnsLabel = prefs[Keys.SECURE_DNS_LABEL] ?: "Cloudflare (1.1.1.1)",
@@ -156,6 +158,7 @@ class PreferencesRepository(private val context: Context) {
             prefs[Keys.BLOCK_THIRD_PARTY_COOKIES] = s.blockThirdPartyCookies
             prefs[Keys.BLOCK_POPUPS] = s.blockPopups
             prefs[Keys.BLOCK_WEBRTC_AUTO] = s.blockWebRtcMediaAuto
+            prefs[Keys.WEBRTC_ENABLED] = s.webRtcEnabled
             prefs[Keys.FINGERPRINTING_HARDENING] = s.fingerprintingHardening
             prefs[Keys.PRIVACY_LEVEL] = s.privacyLevel.name
             prefs[Keys.SECURE_DNS_LABEL] = s.secureDnsLabel
@@ -223,6 +226,7 @@ class PreferencesRepository(private val context: Context) {
             put("blockPopups", s.blockPopups)
             put("fingerprintingHardening", s.fingerprintingHardening)
             put("privacyLevel", s.privacyLevel.name)
+            put("webRtcEnabled", s.webRtcEnabled)
             put("javascriptEnabled", s.javascriptEnabled)
             put("dohProvider", s.dohProvider.name)
             put("dohCustomUrl", s.dohCustomUrl)
@@ -259,6 +263,7 @@ class PreferencesRepository(private val context: Context) {
             blockPopups = obj.optBoolean("blockPopups", base.blockPopups),
             fingerprintingHardening = obj.optBoolean("fingerprintingHardening", base.fingerprintingHardening),
             privacyLevel = obj.optString("privacyLevel").let { runCatching { PrivacyLevel.valueOf(it) }.getOrNull() } ?: base.privacyLevel,
+            webRtcEnabled = obj.optBoolean("webRtcEnabled", base.webRtcEnabled),
             javascriptEnabled = obj.optBoolean("javascriptEnabled", base.javascriptEnabled),
             dohProvider = obj.optString("dohProvider").let { runCatching { DohProvider.valueOf(it) }.getOrNull() } ?: base.dohProvider,
             dohCustomUrl = obj.optString("dohCustomUrl", base.dohCustomUrl),
