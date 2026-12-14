@@ -2,12 +2,15 @@ package com.example.browser
 
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
 import android.net.Uri
 import android.webkit.URLUtil
 import com.example.BuildConfig
 import com.example.core.SafeCall
 import com.example.data.model.BrowserSettings
 import com.example.data.model.DohProvider
+import com.example.data.model.isYouTubeUrl
+import com.example.data.model.privacyPrefsFor
 import com.example.data.model.ReaderArticle
 import com.example.data.model.RuntimeEngineInfo
 import com.example.privacy.AdBlockEngine
@@ -20,6 +23,7 @@ import org.mozilla.geckoview.GeckoRuntimeSettings
 import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.GeckoSessionSettings
 import org.mozilla.geckoview.GeckoView
+import org.mozilla.geckoview.MediaSession
 import org.mozilla.geckoview.PageExtractionController
 import org.mozilla.geckoview.StorageController
 import org.mozilla.geckoview.WebExtension
@@ -82,6 +86,9 @@ class BrowserEngineManager(
         var canForward: Boolean = false
         var loadedOnce: Boolean = false
         var view: GeckoView? = null
+        var isMediaPlaying: Boolean = false
+        var mediaTitle: String = ""
+        var mediaSession: MediaSession? = null
     }
 
     private val tabs = ConcurrentHashMap<String, TabState>()
@@ -106,6 +113,7 @@ class BrowserEngineManager(
     var onFilePromptRequested: ((mimeTypes: Array<String>, multiple: Boolean, result: (List<Uri>) -> Unit) -> Unit)? = null
     var onContextMenu: ((tabId: String, linkUri: String?, srcUri: String?, linkText: String?) -> Unit)? = null
     var onEngineError: ((String) -> Unit)? = null
+    var onMediaPlaybackChanged: ((tabId: String, isPlaying: Boolean, title: String) -> Unit)? = null
 
     /** Last engine start failure, shown on the friendly error screen. */
     @Volatile
@@ -281,18 +289,28 @@ class BrowserEngineManager(
         boolPref("network.dns.http3_echconfig.enabled", true)
         // Back/forward cache for instant back navigation.
         intPref("browser.sessionhistory.max_total_viewers", 4)
-        // Fingerprinting resistance and referrer trimming.
-        boolPref("privacy.resistFingerprinting", s.fingerprintingHardening)
-        boolPref("privacy.resistFingerprinting.pbmode", true)
+        // Privacy level. Balanced keeps the real timezone and natural canvas
+        // so Google rarely shows a captcha and score sites do not flag the
+        // disguise; Strict spoofs timezone and randomizes canvas.
+        val privacy = privacyPrefsFor(s.privacyLevel, s.blockWebRtcMediaAuto)
+        boolPref("privacy.resistFingerprinting", privacy.resistFingerprinting)
+        boolPref("privacy.resistFingerprinting.pbmode", privacy.resistFingerprintingPrivate)
+        boolPref("privacy.fingerprintingProtection", privacy.fingerprintingProtection)
+        boolPref("privacy.fingerprintingProtection.pbmode", true)
         intPref("network.http.referer.trimmingPolicy", 2)
         intPref("network.http.referer.XOriginTrimmingPolicy", 2)
         // Autoplay with sound off by default (0 allow, 1 block audible, 5 block all).
+        // YouTube gets an audible exception in the permission delegate.
         intPref("media.autoplay.default", 1)
         // Do Not Track header follows the same toggle as Global Privacy Control.
         boolPref("privacy.donottrackheader.enabled", s.doNotTrackEnabled)
-        // WebRTC: do not expose local IPs by default.
-        boolPref("media.peerconnection.ice.default_address_only", true)
-        boolPref("media.peerconnection.ice.no_host", s.blockWebRtcMediaAuto)
+        // WebRTC: never reveal the local network address. Host candidates are
+        // obfuscated behind mDNS names, only the default route is offered,
+        // and Strict removes host candidates entirely.
+        boolPref("media.peerconnection.ice.obfuscate_host_addresses", privacy.webRtcObfuscateHostAddresses)
+        boolPref("media.peerconnection.ice.default_address_only", privacy.webRtcDefaultAddressOnly)
+        boolPref("media.peerconnection.ice.no_host", privacy.webRtcNoHost)
+        boolPref("media.peerconnection.ice.proxy_only_if_behind_proxy", true)
     }
 
     // ------------------------------------------------------------ tabs
@@ -334,7 +352,7 @@ class BrowserEngineManager(
                 .usePrivateMode(isPrivate)
                 .useTrackingProtection(currentSettings.trackerBlockEnabled)
                 .allowJavascript(currentSettings.javascriptEnabled)
-                .suspendMediaWhenInactive(true)
+                .suspendMediaWhenInactive(false)
                 .build()
         )
         val state = TabState(session, isPrivate, isDesktopMode)
@@ -353,7 +371,8 @@ class BrowserEngineManager(
             val settings = state.session.settings
             settings.setUseTrackingProtection(currentSettings.trackerBlockEnabled)
             settings.setAllowJavascript(currentSettings.javascriptEnabled)
-            settings.setSuspendMediaWhenInactive(true)
+            // YouTube keeps playing when the tab or app goes to background.
+            settings.setSuspendMediaWhenInactive(!isYouTubeUrl(state.url))
             val customUa = currentSettings.customUserAgent.trim()
             when {
                 customUa.isNotBlank() -> {
@@ -402,6 +421,7 @@ class BrowserEngineManager(
                 if (safeUrl.isNotBlank() && !safeUrl.startsWith("about:")) {
                     state.url = safeUrl
                     state.loadedOnce = true
+                    applySessionSettings(state)
                 }
                 emitState(tabId, state)
             }
@@ -563,7 +583,11 @@ class BrowserEngineManager(
                     GeckoSession.PermissionDelegate.PERMISSION_DESKTOP_NOTIFICATION -> "NOTIFICATIONS"
                     GeckoSession.PermissionDelegate.PERMISSION_AUTOPLAY_AUDIBLE ->
                         return GeckoResult.fromValue(
-                            GeckoSession.PermissionDelegate.ContentPermission.VALUE_DENY
+                            if (isYouTubeUrl(perm.uri) || isYouTubeUrl(state.url)) {
+                                GeckoSession.PermissionDelegate.ContentPermission.VALUE_ALLOW
+                            } else {
+                                GeckoSession.PermissionDelegate.ContentPermission.VALUE_DENY
+                            }
                         )
                     GeckoSession.PermissionDelegate.PERMISSION_AUTOPLAY_INAUDIBLE ->
                         return GeckoResult.fromValue(
@@ -617,6 +641,110 @@ class BrowserEngineManager(
         }
 
         session.promptDelegate = createPromptDelegate(tabId, state)
+        session.setMediaSessionDelegate(object : MediaSession.Delegate {
+            override fun onActivated(session: GeckoSession, mediaSession: MediaSession) {
+                state.mediaSession = mediaSession
+            }
+
+            override fun onDeactivated(session: GeckoSession, mediaSession: MediaSession) {
+                if (state.mediaSession === mediaSession) state.mediaSession = null
+                setMediaPlaying(tabId, state, false)
+            }
+
+            override fun onMetadata(
+                session: GeckoSession,
+                mediaSession: MediaSession,
+                meta: MediaSession.Metadata
+            ) {
+                state.mediaSession = mediaSession
+                if (!meta.title.isNullOrBlank()) state.mediaTitle = meta.title.orEmpty()
+                if (state.isMediaPlaying) notifyMedia(tabId, state)
+            }
+
+            override fun onPlay(session: GeckoSession, mediaSession: MediaSession) {
+                state.mediaSession = mediaSession
+                setMediaPlaying(tabId, state, true)
+            }
+
+            override fun onPause(session: GeckoSession, mediaSession: MediaSession) {
+                setMediaPlaying(tabId, state, false)
+            }
+
+            override fun onStop(session: GeckoSession, mediaSession: MediaSession) {
+                setMediaPlaying(tabId, state, false)
+            }
+        })
+    }
+
+    private fun setMediaPlaying(tabId: String, state: TabState, playing: Boolean) {
+        if (state.isMediaPlaying == playing && playing) {
+            notifyMedia(tabId, state)
+            return
+        }
+        state.isMediaPlaying = playing
+        if (playing) {
+            // Keep the playing session active so audio survives tab switches
+            // and the app going to background.
+            SafeCall.safeRun("media-keep-active") {
+                state.session.setActive(true)
+                state.session.setPriorityHint(GeckoSession.PRIORITY_HIGH)
+            }
+        }
+        notifyMedia(tabId, state)
+    }
+
+    private fun notifyMedia(tabId: String, state: TabState) {
+        SafeCall.safeRun("media-callback") {
+            onMediaPlaybackChanged?.invoke(
+                tabId,
+                state.isMediaPlaying,
+                state.mediaTitle.ifBlank { state.title }
+            )
+        }
+    }
+
+    fun isMediaPlaying(tabId: String): Boolean = tabs[tabId]?.isMediaPlaying == true
+
+    fun anyMediaPlaying(): Boolean = tabs.values.any { it.isMediaPlaying }
+
+    fun mediaPlay(tabId: String) {
+        SafeCall.safeRun("media-play") { tabs[tabId]?.mediaSession?.play() }
+    }
+
+    fun mediaPause(tabId: String) {
+        SafeCall.safeRun("media-pause") { tabs[tabId]?.mediaSession?.pause() }
+    }
+
+    /**
+     * Capture a small page preview for the tab switcher. Returns null through
+     * the callback when the view is not rendered yet; never throws.
+     */
+    fun captureThumbnail(tabId: String, onResult: (Bitmap?) -> Unit) {
+        val view = tabs[tabId]?.view
+        if (view == null || view.width <= 0 || view.height <= 0) {
+            onResult(null)
+            return
+        }
+        SafeCall.safeRun("capture-thumbnail") {
+            view.capturePixels().accept(
+                { bitmap ->
+                    val scaled = bitmap?.let { bmp ->
+                        runCatching {
+                            val targetWidth = 360
+                            if (bmp.width <= targetWidth) bmp
+                            else Bitmap.createScaledBitmap(
+                                bmp,
+                                targetWidth,
+                                (bmp.height * targetWidth / bmp.width).coerceAtLeast(1),
+                                true
+                            )
+                        }.getOrNull()
+                    }
+                    SafeCall.runOnMainThread("thumbnail-result") { onResult(scaled) }
+                },
+                { SafeCall.runOnMainThread("thumbnail-result") { onResult(null) } }
+            )
+        }
     }
 
     private fun recoverSession(tabId: String, state: TabState) {
@@ -988,8 +1116,9 @@ class BrowserEngineManager(
     fun pauseInactiveTabs(activeTabId: String) {
         tabs.forEach { (id, state) ->
             runCatching {
-                state.session.setActive(id == activeTabId)
-                if (id == activeTabId) {
+                // A tab playing media stays active for background play.
+                state.session.setActive(id == activeTabId || state.isMediaPlaying)
+                if (id == activeTabId || state.isMediaPlaying) {
                     state.session.setPriorityHint(GeckoSession.PRIORITY_HIGH)
                 } else {
                     state.session.setPriorityHint(GeckoSession.PRIORITY_DEFAULT)

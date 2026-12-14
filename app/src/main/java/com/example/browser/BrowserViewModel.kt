@@ -3,6 +3,7 @@ package com.example.browser
 import android.app.Application
 import android.app.DownloadManager
 import android.content.Context
+import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Environment
 import android.webkit.URLUtil
@@ -23,6 +24,8 @@ import com.example.data.model.BrowserTab
 import com.example.data.model.OverlayScreen
 import com.example.data.model.ReaderArticle
 import com.example.data.model.RecentlyClosedTab
+import com.example.data.model.HELIX_TUBE_NAME
+import com.example.data.model.HELIX_TUBE_URL
 import com.example.data.model.SearchEnginePreset
 import com.example.data.model.StartupBehavior
 import com.example.data.model.TabGroup
@@ -150,6 +153,12 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     private val _pendingPermission = MutableStateFlow<PendingWebPermission?>(null)
     val pendingPermission: StateFlow<PendingWebPermission?> = _pendingPermission.asStateFlow()
 
+    private val _tabThumbnails = MutableStateFlow<Map<String, Bitmap>>(emptyMap())
+    val tabThumbnails: StateFlow<Map<String, Bitmap>> = _tabThumbnails.asStateFlow()
+
+    private val _mediaPlayingTabId = MutableStateFlow<String?>(null)
+    val mediaPlayingTabId: StateFlow<String?> = _mediaPlayingTabId.asStateFlow()
+
     private val _toastMessage = MutableStateFlow<String?>(null)
     val toastMessage: StateFlow<String?> = _toastMessage.asStateFlow()
 
@@ -228,6 +237,20 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
         engineManager.onFullscreenChanged = { full -> _fullscreen.value = full }
 
+        engineManager.onMediaPlaybackChanged = { tabId, isPlaying, title ->
+            if (isPlaying) {
+                _mediaPlayingTabId.value = tabId
+                MediaPlaybackService.onPlayRequested = { engineManager.mediaPlay(tabId) }
+                MediaPlaybackService.onPauseRequested = { engineManager.mediaPause(tabId) }
+                MediaPlaybackService.start(getApplication(), title, true)
+            } else if (_mediaPlayingTabId.value == tabId) {
+                _mediaPlayingTabId.value = null
+                if (!engineManager.anyMediaPlaying()) {
+                    MediaPlaybackService.stop(getApplication())
+                }
+            }
+        }
+
         engineManager.onContextMenu = { tabId, linkUri, srcUri, linkText ->
             if (linkUri != null || srcUri != null) {
                 _contextMenu.value = ContextMenuRequest(tabId, linkUri, srcUri, linkText)
@@ -254,6 +277,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     private fun initializeLocalState() {
         launchIo {
+            prefsRepo.applyRound2DefaultsOnce()
+            seedDefaultShortcutsOnce()
             val initialSettings = prefsRepo.settingsFlow.first()
             adBlockEngine.updateSettings(initialSettings)
             engineManager.currentSettings = initialSettings
@@ -370,6 +395,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun selectTab(tabId: String) {
+        captureTabThumbnail(_activeTabId.value)
         _activeTabId.value = tabId
         _readerArticle.value = null
         _findBarVisible.value = false
@@ -382,6 +408,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             _recentlyClosed.update { (listOf(RecentlyClosedTab(target.url, target.title)) + it).take(15) }
         }
         engineManager.destroyTab(tabId)
+        _tabThumbnails.update { it - tabId }
         val remaining = _tabs.value.filterNot { it.id == tabId }
         if (remaining.isEmpty()) {
             val fresh = BrowserTab(id = newTabId(), isPrivate = false)
@@ -517,7 +544,65 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun setOverlay(screen: OverlayScreen) {
+        if (screen == OverlayScreen.TABS) captureTabThumbnail(_activeTabId.value)
         _overlayScreen.value = screen
+    }
+
+    /** Refresh the stored page preview for one tab. Bounded cache, private tabs skipped. */
+    fun captureTabThumbnail(tabId: String) {
+        val tab = _tabs.value.firstOrNull { it.id == tabId } ?: return
+        if (tab.isPrivate || tab.isHomepage) return
+        engineManager.captureThumbnail(tabId) { bitmap ->
+            if (bitmap != null) {
+                _tabThumbnails.update { current ->
+                    val next = LinkedHashMap(current)
+                    next.remove(tabId)
+                    next[tabId] = bitmap
+                    while (next.size > 12) next.remove(next.keys.first())
+                    next
+                }
+            }
+        }
+    }
+
+    /** Open a long-pressed link in a chosen group, or a fresh group. */
+    fun openLinkInGroup(url: String, groupId: String?) {
+        createNewTab(url = url, isPrivate = false, groupId = groupId, switchTo = true)
+    }
+
+    fun createGroupAndOpenLink(name: String, color: TabGroupColor, url: String) {
+        val group = TabGroup(
+            id = "grp_${UUID.randomUUID().toString().take(8)}",
+            name = name.trim().ifBlank { "Group" },
+            color = color
+        )
+        _tabGroups.update { it + group }
+        createNewTab(url = url, isPrivate = false, groupId = group.id, switchTo = true)
+    }
+
+    /** Download a long-pressed link through the normal download path. */
+    fun downloadLink(url: String) {
+        if (url.isBlank()) return
+        enqueueNativeDownload(url, "", "", -1L)
+        showToast("Download started")
+    }
+
+    private suspend fun seedDefaultShortcutsOnce() {
+        val prefs = getApplication<Application>()
+            .getSharedPreferences("helix_home", Context.MODE_PRIVATE)
+        if (prefs.getBoolean("shortcuts_seeded", false)) return
+        prefs.edit().putBoolean("shortcuts_seeded", true).apply()
+        if (db.shortcutDao().count() > 0) return
+        db.shortcutDao().insertAll(
+            listOf(
+                ShortcutEntity(title = HELIX_TUBE_NAME, url = HELIX_TUBE_URL, category = "Everyday", sortOrder = 0),
+                ShortcutEntity(title = "Google", url = "https://www.google.com", category = "Everyday", sortOrder = 1),
+                ShortcutEntity(title = "Facebook", url = "https://m.facebook.com", category = "Everyday", sortOrder = 2),
+                ShortcutEntity(title = "Messenger", url = "https://www.messenger.com", category = "Everyday", sortOrder = 3),
+                ShortcutEntity(title = "Daraz", url = "https://www.daraz.com.bd", category = "Everyday", sortOrder = 4),
+                ShortcutEntity(title = "Wikipedia", url = "https://en.wikipedia.org", category = "Everyday", sortOrder = 5)
+            )
+        )
     }
 
     // --- Shortcuts ---
