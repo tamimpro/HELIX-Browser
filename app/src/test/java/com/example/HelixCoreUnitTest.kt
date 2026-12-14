@@ -341,4 +341,97 @@ class HelixCoreUnitTest {
         assertFalse(SafeCall.isSafeWebUrl("file:///etc/passwd"))
         assertFalse(SafeCall.isSafeWebUrl(null))
     }
+
+    @Test
+    fun linkOpenedTabsNeverFocusOmnibox() {
+        val m = com.example.data.model.TabOpenSource.LINK
+        val explicit = com.example.data.model.TabOpenSource.EXPLICIT_NEW_TAB
+        val other = com.example.data.model.TabOpenSource.OTHER
+        // Link, group, image, target=_blank and window.open opens load
+        // quietly: no omnibox popup, no keyboard, blank or not.
+        assertFalse(com.example.data.model.shouldFocusOmniboxOnOpen(m, urlBlank = false))
+        assertFalse(com.example.data.model.shouldFocusOmniboxOnOpen(m, urlBlank = true))
+        // Duplicate, reopen, translate, add-on and shortcut opens too.
+        assertFalse(com.example.data.model.shouldFocusOmniboxOnOpen(other, urlBlank = false))
+        assertFalse(com.example.data.model.shouldFocusOmniboxOnOpen(other, urlBlank = true))
+        // Only an explicit New Tab landing on the blank homepage may
+        // focus search; an explicit open with a URL may not.
+        assertTrue(com.example.data.model.shouldFocusOmniboxOnOpen(explicit, urlBlank = true))
+        assertFalse(com.example.data.model.shouldFocusOmniboxOnOpen(explicit, urlBlank = false))
+    }
+
+    @Test
+    fun omniboxSelectAllSurvivesTheFocusingTap() {
+        assertEquals(0 to 19, com.example.data.model.selectAllRange(19))
+        assertEquals(0 to 0, com.example.data.model.selectAllRange(0))
+        // Selection-only change right after focus: keep select-all.
+        assertTrue(
+            com.example.data.model.shouldKeepSelectAll(
+                justFocused = true,
+                previousText = "https://example.com",
+                newText = "https://example.com"
+            )
+        )
+        // Typing replaces the selection, second tap places the cursor.
+        assertFalse(
+            com.example.data.model.shouldKeepSelectAll(
+                justFocused = true,
+                previousText = "https://example.com",
+                newText = "x"
+            )
+        )
+        assertFalse(
+            com.example.data.model.shouldKeepSelectAll(
+                justFocused = false,
+                previousText = "https://example.com",
+                newText = "https://example.com"
+            )
+        )
+    }
+
+    @Test
+    fun tabSwitcherSectionsDecorateGroupsLikeChrome() {
+        val groupA = com.example.data.model.TabGroup(
+            id = "grp_a", name = "Video",
+            color = com.example.data.model.TabGroupColor.ROSE
+        )
+        val groupB = com.example.data.model.TabGroup(
+            id = "grp_b", name = "Work",
+            color = com.example.data.model.TabGroupColor.CYAN,
+            isCollapsed = true
+        )
+        val empty = com.example.data.model.TabGroup(id = "grp_empty", name = "Empty")
+        fun tab(id: String, groupId: String?) =
+            com.example.data.model.BrowserTab(id = id, url = "https://$id.example", groupId = groupId)
+        val tabs = listOf(
+            tab("t1", "grp_a"),
+            tab("t2", null),
+            tab("t3", "grp_b"),
+            tab("t4", "grp_a"),
+            tab("t5", "grp_gone")
+        )
+        val sections = com.example.data.model.groupTabSections(
+            tabs, listOf(groupA, groupB, empty), activeTabId = "t4"
+        )
+        // Groups in stored order, empty group dropped, ungrouped last,
+        // dangling group id falls back to ungrouped.
+        assertEquals(3, sections.size)
+        assertEquals("grp_a", sections[0].group?.id)
+        assertEquals(listOf("t1", "t4"), sections[0].tabs.map { it.id })
+        assertTrue(sections[0].containsActiveTab)
+        assertEquals("grp_b", sections[1].group?.id)
+        assertFalse(sections[1].containsActiveTab)
+        assertEquals(null, sections[2].group)
+        assertEquals(listOf("t2", "t5"), sections[2].tabs.map { it.id })
+        // Collapsed group hides members, expanded shows them.
+        assertEquals(
+            listOf("t1", "t4"),
+            com.example.data.model.visibleTabsInSection(sections[0]).map { it.id }
+        )
+        assertTrue(com.example.data.model.visibleTabsInSection(sections[1]).isEmpty())
+        assertEquals(
+            listOf("t2", "t5"),
+            com.example.data.model.visibleTabsInSection(sections[2]).map { it.id }
+        )
+    }
 }
