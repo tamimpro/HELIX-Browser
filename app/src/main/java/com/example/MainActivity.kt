@@ -76,6 +76,7 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import com.example.data.model.TabGroupColor
+import com.example.data.model.TabOpenSource
 import com.example.ui.components.HelixMark
 import com.example.ui.components.PlayfulEmptyState
 import com.example.data.model.OverlayScreen
@@ -214,6 +215,7 @@ private fun HelixBrowserRoot(viewModel: BrowserViewModel) {
     val pendingPermission by viewModel.pendingPermission.collectAsStateWithLifecycle()
     val toastMessage by viewModel.toastMessage.collectAsStateWithLifecycle()
     val tabThumbnails by viewModel.tabThumbnails.collectAsStateWithLifecycle()
+    val omniboxFocusEvent by viewModel.omniboxFocusEvent.collectAsStateWithLifecycle()
 
     val systemReducedMotion = remember(context) {
         runCatching {
@@ -241,6 +243,7 @@ private fun HelixBrowserRoot(viewModel: BrowserViewModel) {
     }
 
     var showMenuSheet by remember { mutableStateOf(false) }
+    var highlightGroupId by remember { mutableStateOf<String?>(null) }
     var engineFailed by remember { mutableStateOf(false) }
     var engineRetry by remember { mutableStateOf(0) }
     var showSplash by remember { mutableStateOf(true) }
@@ -517,7 +520,24 @@ private fun HelixBrowserRoot(viewModel: BrowserViewModel) {
                             onVoiceSearch = { triggerVoiceSearch() },
                             group = activeGroup,
                             groupTabCount = activeGroupTabCount,
-                            onCycleGroupTab = { viewModel.cycleGroupTab() }
+                            onCycleGroupTab = { viewModel.cycleGroupTab() },
+                            omniboxFocusEvent = if (!isBottomBar) {
+                                omniboxFocusEvent
+                            } else {
+                                null
+                            },
+                            onOpenGroupTabs = {
+                                highlightGroupId = activeGroup?.id
+                                viewModel.setOverlay(OverlayScreen.TABS)
+                            },
+                            onUpdateGroup = { name, color ->
+                                activeGroup?.let {
+                                    viewModel.updateTabGroup(it.id, name, color)
+                                }
+                            },
+                            onUngroupGroup = {
+                                activeGroup?.let { viewModel.ungroupTabs(it.id) }
+                            }
                         )
                     }
                     AnimatedVisibility(
@@ -565,7 +585,24 @@ private fun HelixBrowserRoot(viewModel: BrowserViewModel) {
                         onVoiceSearch = { triggerVoiceSearch() },
                         group = activeGroup,
                         groupTabCount = activeGroupTabCount,
-                        onCycleGroupTab = { viewModel.cycleGroupTab() }
+                        onCycleGroupTab = { viewModel.cycleGroupTab() },
+                        omniboxFocusEvent = if (isBottomBar) {
+                            omniboxFocusEvent
+                        } else {
+                            null
+                        },
+                        onOpenGroupTabs = {
+                            highlightGroupId = activeGroup?.id
+                            viewModel.setOverlay(OverlayScreen.TABS)
+                        },
+                        onUpdateGroup = { name, color ->
+                            activeGroup?.let {
+                                viewModel.updateTabGroup(it.id, name, color)
+                            }
+                        },
+                        onUngroupGroup = {
+                            activeGroup?.let { viewModel.ungroupTabs(it.id) }
+                        }
                     )
                 }
             }
@@ -601,7 +638,12 @@ private fun HelixBrowserRoot(viewModel: BrowserViewModel) {
                         onNavigateUrl = { viewModel.navigateActiveTab(it) },
                         onVoiceSearch = { triggerVoiceSearch() },
                         onOpenOverlay = { viewModel.setOverlay(it) },
-                        onNewPrivateTab = { viewModel.createNewTab(isPrivate = true) },
+                        onNewPrivateTab = {
+                            viewModel.createNewTab(
+                                isPrivate = true,
+                                source = TabOpenSource.EXPLICIT_NEW_TAB
+                            )
+                        },
                         onSaveShortcut = { id, title, url, cat -> viewModel.addOrUpdateShortcut(id, title, url, cat) },
                         onDeleteShortcut = { viewModel.deleteShortcut(it) }
                     )
@@ -700,11 +742,25 @@ private fun HelixBrowserRoot(viewModel: BrowserViewModel) {
                     onDuplicateTab = { viewModel.duplicateTab(it) },
                     onTogglePinTab = { viewModel.togglePinTab(it) },
                     onCloseOtherTabs = { viewModel.closeOtherTabs(it) },
-                    onCreateNewTab = { isPriv -> viewModel.createNewTab(isPrivate = isPriv) },
+                    onCreateNewTab = { isPriv ->
+                        viewModel.createNewTab(
+                            isPrivate = isPriv,
+                            source = TabOpenSource.EXPLICIT_NEW_TAB
+                        )
+                    },
                     onReopenLastClosed = { viewModel.reopenLastClosedTab() },
                     onCreateTabGroup = { name, color, tabId -> viewModel.createTabGroup(name, color, tabId) },
                     onAssignTabToGroup = { tabId, grpId -> viewModel.assignTabToGroup(tabId, grpId) },
-                    onBack = { viewModel.setOverlay(OverlayScreen.NONE) }
+                    onBack = {
+                        highlightGroupId = null
+                        viewModel.setOverlay(OverlayScreen.NONE)
+                    },
+                    highlightGroupId = highlightGroupId,
+                    onToggleGroupCollapsed = { viewModel.toggleGroupCollapsed(it) },
+                    onUpdateTabGroup = { id, name, color ->
+                        viewModel.updateTabGroup(id, name, color)
+                    },
+                    onUngroupTabs = { viewModel.ungroupTabs(it) }
                 )
                 OverlayScreen.BOOKMARKS -> BookmarksScreen(
                     bookmarks = bookmarks,
@@ -800,8 +856,18 @@ private fun HelixBrowserRoot(viewModel: BrowserViewModel) {
                 activeTab = activeTab,
                 isBookmarked = isBookmarked,
                 onDismiss = { showMenuSheet = false },
-                onNewTab = { viewModel.createNewTab(isPrivate = false) },
-                onNewPrivateTab = { viewModel.createNewTab(isPrivate = true) },
+                onNewTab = {
+                    viewModel.createNewTab(
+                        isPrivate = false,
+                        source = TabOpenSource.EXPLICIT_NEW_TAB
+                    )
+                },
+                onNewPrivateTab = {
+                    viewModel.createNewTab(
+                        isPrivate = true,
+                        source = TabOpenSource.EXPLICIT_NEW_TAB
+                    )
+                },
                 onToggleBookmark = { viewModel.toggleBookmarkActivePage() },
                 onToggleDesktopSite = { viewModel.toggleDesktopSiteForActiveTab() },
                 onOpenReaderMode = { viewModel.openReaderMode() },
@@ -991,7 +1057,8 @@ private fun HelixBrowserRoot(viewModel: BrowserViewModel) {
                                     viewModel.createNewTab(
                                         url = menu.linkUri,
                                         isPrivate = activeTab.isPrivate,
-                                        switchTo = true
+                                        switchTo = true,
+                                        source = TabOpenSource.LINK
                                     )
                                 }
                                 ContextMenuRow("Open in new tab in group") {
@@ -1004,7 +1071,8 @@ private fun HelixBrowserRoot(viewModel: BrowserViewModel) {
                                     viewModel.createNewTab(
                                         url = menu.linkUri,
                                         isPrivate = true,
-                                        switchTo = true
+                                        switchTo = true,
+                                        source = TabOpenSource.LINK
                                     )
                                 }
                                 ContextMenuRow("Copy link") {
@@ -1030,7 +1098,8 @@ private fun HelixBrowserRoot(viewModel: BrowserViewModel) {
                                     viewModel.createNewTab(
                                         url = menu.srcUri,
                                         isPrivate = activeTab.isPrivate,
-                                        switchTo = true
+                                        switchTo = true,
+                                        source = TabOpenSource.LINK
                                     )
                                 }
                                 ContextMenuRow("Copy image link") {
