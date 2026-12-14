@@ -26,23 +26,41 @@ class HelixCoreUnitTest {
     fun privacyLevelMappingIsBalancedByDefault() {
         val defaults = BrowserSettings()
         assertEquals(com.example.data.model.PrivacyLevel.BALANCED, defaults.privacyLevel)
+        // WebRTC is off by default in both levels, so sites cannot use
+        // peer connections to reveal another IP address.
+        assertFalse(defaults.webRtcEnabled)
         val balanced = com.example.data.model.privacyPrefsFor(
-            com.example.data.model.PrivacyLevel.BALANCED, blockWebRtcMediaAuto = false
+            com.example.data.model.PrivacyLevel.BALANCED, webRtcEnabled = false
         )
-        // Balanced looks like a normal phone: no timezone spoof, WebRTC
-        // host addresses obfuscated so the local IP never leaks.
+        // Balanced looks like a normal phone: no timezone spoof, natural
+        // canvas, and WebRTC fully disabled.
         assertFalse(balanced.resistFingerprinting)
         assertTrue(balanced.resistFingerprintingPrivate)
         assertTrue(balanced.fingerprintingProtection)
+        assertFalse(balanced.webRtcEnabled)
         assertTrue(balanced.webRtcObfuscateHostAddresses)
         assertTrue(balanced.webRtcDefaultAddressOnly)
-        assertFalse(balanced.webRtcNoHost)
+        assertTrue(balanced.webRtcNoHost)
         val strict = com.example.data.model.privacyPrefsFor(
-            com.example.data.model.PrivacyLevel.STRICT, blockWebRtcMediaAuto = false
+            com.example.data.model.PrivacyLevel.STRICT, webRtcEnabled = false
         )
         assertTrue(strict.resistFingerprinting)
+        assertFalse(strict.webRtcEnabled)
         assertTrue(strict.webRtcNoHost)
         assertTrue(strict.webRtcObfuscateHostAddresses)
+        // Opting in for video calls enables peer connections but keeps
+        // host obfuscation; Strict still removes host candidates.
+        val balancedCalls = com.example.data.model.privacyPrefsFor(
+            com.example.data.model.PrivacyLevel.BALANCED, webRtcEnabled = true
+        )
+        assertTrue(balancedCalls.webRtcEnabled)
+        assertTrue(balancedCalls.webRtcObfuscateHostAddresses)
+        assertFalse(balancedCalls.webRtcNoHost)
+        val strictCalls = com.example.data.model.privacyPrefsFor(
+            com.example.data.model.PrivacyLevel.STRICT, webRtcEnabled = true
+        )
+        assertTrue(strictCalls.webRtcEnabled)
+        assertTrue(strictCalls.webRtcNoHost)
     }
 
     @Test
@@ -50,11 +68,111 @@ class HelixCoreUnitTest {
         assertTrue(com.example.data.model.isYouTubeUrl("https://m.youtube.com/watch?v=abc"))
         assertTrue(com.example.data.model.isYouTubeUrl("https://www.youtube.com"))
         assertTrue(com.example.data.model.isYouTubeUrl("https://youtu.be/abc"))
-        assertTrue(com.example.data.model.isYouTubeUrl(com.example.data.model.HELIX_TUBE_URL))
+        assertTrue(com.example.data.model.isYouTubeUrl(com.example.data.model.YOUTUBE_URL))
         assertFalse(com.example.data.model.isYouTubeUrl("https://example.com/youtube.com"))
         assertFalse(com.example.data.model.isYouTubeUrl("https://notyoutube.com"))
         assertFalse(com.example.data.model.isYouTubeUrl(null))
-        assertEquals("HelixTube", com.example.data.model.HELIX_TUBE_NAME)
+        assertEquals("YouTube", com.example.data.model.YOUTUBE_NAME)
+        assertEquals("https://m.youtube.com", com.example.data.model.YOUTUBE_URL)
+    }
+
+    @Test
+    fun youTubeUrlsNormalizeToMobile() {
+        assertEquals(
+            "https://m.youtube.com/watch?v=abc",
+            com.example.data.model.normalizeYouTubeUrl(
+                "https://www.youtube.com/watch?v=abc", desktopMode = false
+            )
+        )
+        assertEquals(
+            "https://m.youtube.com",
+            com.example.data.model.normalizeYouTubeUrl(
+                "https://www.youtube.com", desktopMode = false
+            )
+        )
+        // Desktop mode and non-YouTube URLs are untouched.
+        assertEquals(
+            "https://www.youtube.com/watch?v=abc",
+            com.example.data.model.normalizeYouTubeUrl(
+                "https://www.youtube.com/watch?v=abc", desktopMode = true
+            )
+        )
+        assertEquals(
+            "https://example.com",
+            com.example.data.model.normalizeYouTubeUrl(
+                "https://example.com", desktopMode = false
+            )
+        )
+    }
+
+    @Test
+    fun fullscreenOrientationFollowsVideo() {
+        val landscape = com.example.data.model.FullscreenOrientation.LANDSCAPE
+        val portrait = com.example.data.model.FullscreenOrientation.PORTRAIT
+        val sensor = com.example.data.model.FullscreenOrientation.SENSOR
+        // Known aspect ratio wins on any site.
+        assertEquals(
+            landscape,
+            com.example.data.model.fullscreenOrientationFor(
+                "https://example.com/video", 1920, 1080
+            )
+        )
+        assertEquals(
+            portrait,
+            com.example.data.model.fullscreenOrientationFor(
+                "https://example.com/video", 720, 1280
+            )
+        )
+        // YouTube heuristics without a known aspect.
+        assertEquals(
+            landscape,
+            com.example.data.model.fullscreenOrientationFor(
+                "https://m.youtube.com/watch?v=abc"
+            )
+        )
+        assertEquals(
+            portrait,
+            com.example.data.model.fullscreenOrientationFor(
+                "https://m.youtube.com/shorts/abc"
+            )
+        )
+        assertEquals(
+            sensor,
+            com.example.data.model.fullscreenOrientationFor("https://example.com")
+        )
+    }
+
+    @Test
+    fun groupOpenPlanMatchesChrome() {
+        // Source already grouped: new tab joins the same group.
+        val grouped = com.example.data.model.planOpenInCurrentGroup(
+            sourceGroupId = "grp_1",
+            existingGroupIds = setOf("grp_1"),
+            sourceHost = "youtube.com",
+            existingGroupCount = 1
+        )
+        assertEquals("grp_1", grouped.groupId)
+        assertEquals(null, grouped.createGroupName)
+        assertFalse(grouped.assignSourceToGroup)
+        // Source ungrouped: a group is created and both tabs join it.
+        val ungrouped = com.example.data.model.planOpenInCurrentGroup(
+            sourceGroupId = null,
+            existingGroupIds = emptySet(),
+            sourceHost = "www.youtube.com",
+            existingGroupCount = 0
+        )
+        assertEquals(null, ungrouped.groupId)
+        assertEquals("youtube.com", ungrouped.createGroupName)
+        assertTrue(ungrouped.assignSourceToGroup)
+        // Dangling group id from an old session creates a fresh group.
+        val dangling = com.example.data.model.planOpenInCurrentGroup(
+            sourceGroupId = "grp_gone",
+            existingGroupIds = emptySet(),
+            sourceHost = "",
+            existingGroupCount = 2
+        )
+        assertEquals("Group", dangling.createGroupName)
+        assertTrue(dangling.assignSourceToGroup)
     }
 
     @Test
