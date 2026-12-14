@@ -1,0 +1,13 @@
+/* Hide the "Open App" promo banner and button on mobile YouTube.
+   Selectors cover the custom elements and classes YouTube has used;
+   unknown selectors are harmless. */
+ytm-app-promo,
+.ytm-app-promo,
+ytm-promotion,
+.ytm-promotion,
+ytm-statement-banner,
+.open-app-button,
+.ytm-topbar-open-app-button,
+a[href*="play.google.com/store/apps/details?id=com.google.android.youtube"] {
+  display: none !important;
+}
