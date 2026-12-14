@@ -20,6 +20,9 @@ import com.example.data.local.SavedTabEntity
 import com.example.data.local.ShortcutEntity
 import com.example.data.local.SiteSettingEntity
 import com.example.data.model.BrowserSettings
+import com.example.data.model.FullscreenEvent
+import com.example.data.model.FullscreenState
+import com.example.data.model.reduceFullscreen
 import com.example.data.model.BrowserTab
 import com.example.data.model.OverlayScreen
 import com.example.data.model.ReaderArticle
@@ -128,16 +131,22 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     private val _pendingPrompt = MutableStateFlow<PendingPrompt?>(null)
     val pendingPrompt: StateFlow<PendingPrompt?> = _pendingPrompt.asStateFlow()
 
-    private val _fullscreen = MutableStateFlow(false)
-    val fullscreen: StateFlow<Boolean> = _fullscreen.asStateFlow()
+    /**
+     * Single fullscreen state machine (see reduceFullscreen). Orientation,
+     * immersive bars and chrome all derive from this, so they cannot
+     * disagree with the page or get stuck after an unusual exit path.
+     */
+    private val _fullscreenState = MutableStateFlow(FullscreenState())
+    val fullscreenState: StateFlow<FullscreenState> = _fullscreenState.asStateFlow()
 
-    /** Tab that owns the current fullscreen video, if any. */
-    private val _fullscreenTabId = MutableStateFlow<String?>(null)
-    val fullscreenTabId: StateFlow<String?> = _fullscreenTabId.asStateFlow()
+    val fullscreen: StateFlow<Boolean> = _fullscreenState
+        .map { it.isFullscreen }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, false)
 
-    /** Last reported fullscreen video size, for orientation and PiP. */
-    private val _videoAspect = MutableStateFlow<Pair<Int, Int>?>(null)
-    val videoAspect: StateFlow<Pair<Int, Int>?> = _videoAspect.asStateFlow()
+    /** Last reported video size, for orientation and PiP. Stored only. */
+    val videoAspect: StateFlow<Pair<Int, Int>?> = _fullscreenState
+        .map { it.aspect }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
     /** Browser chrome visibility; hides on scroll down on YouTube. */
     private val _chromeVisible = MutableStateFlow(true)
@@ -252,16 +261,26 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         engineManager.onPromptRequested = { prompt -> _pendingPrompt.value = prompt }
 
         engineManager.onFullscreenChanged = { tabId, full ->
-            _fullscreen.value = full
-            _fullscreenTabId.value = if (full) tabId else null
-            if (!full) {
-                _videoAspect.value = null
-                _chromeVisible.value = true
-            }
+            applyFullscreenEvent(
+                FullscreenEvent.DelegateChanged(tabId, full, _activeTabId.value)
+            )
         }
 
         engineManager.onVideoAspect = { width, height ->
-            if (_fullscreen.value) _videoAspect.value = width to height
+            // Store only. An aspect report never rotates the screen and
+            // never enters fullscreen by itself.
+            applyFullscreenEvent(FullscreenEvent.AspectReported(width, height))
+        }
+
+        engineManager.onFullscreenScriptExit = {
+            // Safety cross-check: the page says no element is fullscreen.
+            // This can only end fullscreen, never start or rotate it, and
+            // it unsticks the app if a delegate exit was ever missed.
+            applyFullscreenEvent(FullscreenEvent.ScriptReportedExit)
+        }
+
+        engineManager.onPageStarted = { tabId ->
+            applyFullscreenEvent(FullscreenEvent.PageStarted(tabId))
         }
 
         engineManager.onScrollChanged = { tabId, scrollY ->
@@ -312,12 +331,44 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    /**
+     * Apply one fullscreen event. When the machine leaves fullscreen for
+     * any reason, the engine is told to exit DOM fullscreen too and the
+     * chrome comes back. Safe to call repeatedly.
+     */
+    fun applyFullscreenEvent(event: FullscreenEvent) {
+        val before = _fullscreenState.value
+        val after = reduceFullscreen(before, event)
+        if (after == before) return
+        _fullscreenState.value = after
+        if (before.isFullscreen && !after.isFullscreen) {
+            SafeCall.safeRun("fullscreen-exit-engine") {
+                engineManager.exitFullscreen(before.tabId ?: activeTab().id)
+            }
+            _chromeVisible.value = true
+            lastScrollY = 0
+        }
+    }
+
     fun exitFullscreen() {
-        engineManager.exitFullscreen(_fullscreenTabId.value ?: activeTab().id)
-        _fullscreen.value = false
-        _fullscreenTabId.value = null
-        _videoAspect.value = null
-        _chromeVisible.value = true
+        applyFullscreenEvent(FullscreenEvent.ExitRequested)
+    }
+
+    /** App backgrounded or entering PiP: fullscreen does not survive. */
+    fun onAppBackgrounded() {
+        applyFullscreenEvent(FullscreenEvent.AppBackgrounded)
+    }
+
+    /**
+     * Safety reset for activity resume: if fullscreen state points at a
+     * tab that is no longer active, end it. Orientation and bars are
+     * restored by the activity whenever state is not fullscreen.
+     */
+    fun safetyResetFullscreen() {
+        val state = _fullscreenState.value
+        if (state.isFullscreen && state.tabId != _activeTabId.value) {
+            applyFullscreenEvent(FullscreenEvent.ExitRequested)
+        }
     }
 
     private fun initializeLocalState() {
@@ -398,6 +449,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         _chromeVisible.value = true
         lastScrollY = 0
         if (resolved.isBlank()) return
+        if (_fullscreenState.value.tabId == tab.id) exitFullscreen()
 
         _readerArticle.value = null
         _overlayScreen.value = OverlayScreen.NONE
@@ -413,6 +465,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     fun navigateToHome() {
         val tab = activeTab()
+        if (_fullscreenState.value.tabId == tab.id) exitFullscreen()
         _readerArticle.value = null
         _findBarVisible.value = false
         _tabs.update { list ->
@@ -459,6 +512,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun selectTab(tabId: String) {
+        applyFullscreenEvent(FullscreenEvent.TabSwitched(tabId))
         _chromeVisible.value = true
         lastScrollY = 0
         captureTabThumbnail(_activeTabId.value)
@@ -470,6 +524,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     fun closeTab(tabId: String) {
         val target = _tabs.value.firstOrNull { it.id == tabId } ?: return
+        if (_fullscreenState.value.tabId == tabId) exitFullscreen()
         if (!target.isPrivate && !target.isHomepage) {
             _recentlyClosed.update { (listOf(RecentlyClosedTab(target.url, target.title)) + it).take(15) }
         }
@@ -493,6 +548,11 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun closeOtherTabs(keepTabId: String) {
+        if (_fullscreenState.value.tabId != null &&
+            _fullscreenState.value.tabId != keepTabId
+        ) {
+            exitFullscreen()
+        }
         val toClose = _tabs.value.filter { it.id != keepTabId && !it.isPinned }
         toClose.forEach { tab ->
             if (!tab.isPrivate && !tab.isHomepage) {

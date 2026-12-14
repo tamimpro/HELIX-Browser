@@ -109,6 +109,8 @@ class BrowserEngineManager(
     var onFullscreenChanged: ((tabId: String, fullScreen: Boolean) -> Unit)? = null
     var onScrollChanged: ((tabId: String, scrollY: Int) -> Unit)? = null
     var onVideoAspect: ((width: Int, height: Int) -> Unit)? = null
+    var onFullscreenScriptExit: (() -> Unit)? = null
+    var onPageStarted: ((tabId: String) -> Unit)? = null
     var onFindMatchesUpdated: ((activeOrdinal: Int, totalMatches: Int) -> Unit)? = null
     var onNewTabRequested: ((url: String, isPrivate: Boolean) -> Unit)? = null
     var onToast: ((String) -> Unit)? = null
@@ -501,6 +503,9 @@ class BrowserEngineManager(
 
         session.progressDelegate = object : GeckoSession.ProgressDelegate {
             override fun onPageStart(session: GeckoSession, url: String) {
+                SafeCall.safeRun("page-start-callback") {
+                    onPageStarted?.invoke(tabId)
+                }
                 state.isLoading = true
                 state.progress = 5
                 if (!url.startsWith("about:") && !url.startsWith("data:")) {
@@ -1302,12 +1307,19 @@ class BrowserEngineManager(
                                     ): GeckoResult<Any>? {
                                         SafeCall.safeRun("youtube-helper-message") {
                                             val json = message as? org.json.JSONObject
-                                            if (json?.optString("type") == "helix-fullscreen-video") {
-                                                val w = json.optInt("width", 0)
-                                                val h = json.optInt("height", 0)
-                                                if (w > 0 && h > 0) {
-                                                    SafeCall.runOnMainThread("video-aspect") {
-                                                        onVideoAspect?.invoke(w, h)
+                                            when (json?.optString("type")) {
+                                                "helix-fullscreen-video" -> {
+                                                    val w = json.optInt("width", 0)
+                                                    val h = json.optInt("height", 0)
+                                                    if (w > 0 && h > 0) {
+                                                        SafeCall.runOnMainThread("video-aspect") {
+                                                            onVideoAspect?.invoke(w, h)
+                                                        }
+                                                    }
+                                                }
+                                                "helix-fullscreen-exit" -> {
+                                                    SafeCall.runOnMainThread("fullscreen-script-exit") {
+                                                        onFullscreenScriptExit?.invoke()
                                                     }
                                                 }
                                             }
