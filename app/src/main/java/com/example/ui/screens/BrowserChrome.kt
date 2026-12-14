@@ -97,6 +97,7 @@ import androidx.compose.ui.unit.sp
 import com.example.data.local.BookmarkEntity
 import com.example.data.local.HistoryEntity
 import com.example.data.model.BrowserTab
+import com.example.data.model.TabGroup
 import com.example.data.model.OverlayScreen
 import com.example.data.model.ReaderArticle
 import com.example.ui.components.ScannableQrCodeView
@@ -124,6 +125,9 @@ fun HelixBrowserBar(
     onToggleExtensionPanel: () -> Unit,
     onOpenMenu: () -> Unit,
     onVoiceSearch: () -> Unit,
+    group: TabGroup? = null,
+    groupTabCount: Int = 0,
+    onCycleGroupTab: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var addressText by remember(activeTab.id) { mutableStateOf(activeTab.url) }
@@ -187,6 +191,67 @@ fun HelixBrowserBar(
                     color = MaterialTheme.colorScheme.primary,
                     trackColor = Color.Transparent
                 )
+            }
+
+            // Tab group chip, like Chrome: colored dot, group name and tab
+            // count. Tap opens the tab switcher, the arrow cycles tabs
+            // inside the group without leaving the page.
+            AnimatedVisibility(
+                visible = group != null,
+                enter = expandVertically(tween(200)) + fadeIn(tween(200)),
+                exit = shrinkVertically(tween(160)) + fadeOut(tween(160))
+            ) {
+                if (group != null) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Surface(
+                            onClick = onOpenTabs,
+                            shape = RoundedCornerShape(999.dp),
+                            color = Color(group.color.colorHex).copy(alpha = 0.18f),
+                            border = BorderStroke(1.dp, Color(group.color.colorHex).copy(alpha = 0.7f))
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(7.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(9.dp)
+                                        .background(Color(group.color.colorHex), RoundedCornerShape(999.dp))
+                                )
+                                Text(
+                                    text = group.name,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = if (groupTabCount == 1) "1 tab" else "$groupTabCount tabs",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                        if (groupTabCount > 1) {
+                            IconButton(
+                                onClick = onCycleGroupTab,
+                                modifier = Modifier.size(34.dp).testTag("group_next_tab_button")
+                            ) {
+                                Icon(
+                                    Icons.AutoMirrored.Outlined.ArrowForward,
+                                    contentDescription = "Next tab in group",
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                    }
+                }
             }
 
             // Compact Omnibox Row
@@ -363,7 +428,7 @@ fun HelixBrowserBar(
                     onClick = onOpenTabs,
                     shape = RoundedCornerShape(7.dp),
                     color = Color.Transparent,
-                    border = BorderStroke(1.6.dp, MaterialTheme.colorScheme.onSurface),
+                    border = BorderStroke(1.6.dp, group?.let { Color(it.color.colorHex) } ?: MaterialTheme.colorScheme.onSurface),
                     modifier = Modifier
                         .size(width = 24.dp, height = 24.dp)
                         .testTag("nav_tabs_button")
@@ -493,8 +558,8 @@ fun BrowserMenuSheet(
     onSharePage: () -> Unit,
     onCopyUrl: () -> Unit,
     onShowQrCode: () -> Unit,
-    onOpenHelixTube: () -> Unit = {},
-    onCreateHelixTubeShortcut: () -> Unit = {},
+    onOpenYouTube: () -> Unit = {},
+    onCreateYouTubeShortcut: () -> Unit = {},
     onAddToHomeScreen: () -> Unit = {},
     onOpenOverlay: (OverlayScreen) -> Unit
 ) {
@@ -551,8 +616,8 @@ fun BrowserMenuSheet(
                 Triple(Icons.Outlined.MenuBook, "Reader mode") { onOpenReaderMode() },
                 Triple(Icons.Outlined.FindInPage, "Find in page") { onOpenFindInPage() },
                 Triple(Icons.Outlined.Translate, "Translate") { onTranslatePage() },
-                Triple(Icons.Outlined.PlayCircleOutline, "HelixTube") { onOpenHelixTube() },
-                Triple(Icons.Outlined.AddToHomeScreen, "Add HelixTube to home screen") { onCreateHelixTubeShortcut() },
+                Triple(Icons.Outlined.PlayCircleOutline, "YouTube") { onOpenYouTube() },
+                Triple(Icons.Outlined.AddToHomeScreen, "Add YouTube to home screen") { onCreateYouTubeShortcut() },
                 Triple(Icons.Outlined.AddToHomeScreen, "Add this site to home screen") { onAddToHomeScreen() }
             )
 

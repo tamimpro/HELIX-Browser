@@ -72,6 +72,7 @@ fun PrivacyShieldScreen(
     var newRuleText by remember { mutableStateOf("") }
     var newRuleIsAllowlist by remember { mutableStateOf(false) }
     var showClearDialog by remember { mutableStateOf(false) }
+    var showWebRtcWarning by remember { mutableStateOf(false) }
 
     Surface(
         color = MaterialTheme.colorScheme.background,
@@ -209,10 +210,15 @@ fun PrivacyShieldScreen(
                                 }
                             )
                             PrivacySwitchRow(
-                                title = "Block Auto WebRTC Camera/Mic",
-                                subtitle = "Automatically denies site WebRTC media requests",
-                                checked = settings.blockWebRtcMediaAuto,
-                                onCheckedChange = { c -> onUpdateSettings { it.copy(blockWebRtcMediaAuto = c) } }
+                                title = "WebRTC (video calls)",
+                                subtitle = "Off by default. On lets sites use video calls, " +
+                                    "but WebRTC can reveal your IP address to sites. " +
+                                    "Reload open pages after changing this.",
+                                checked = settings.webRtcEnabled,
+                                onCheckedChange = { c ->
+                                    if (c) showWebRtcWarning = true
+                                    else onUpdateSettings { it.copy(webRtcEnabled = false) }
+                                }
                             )
                         }
                     }
@@ -333,6 +339,15 @@ fun PrivacyShieldScreen(
             }
         )
     }
+    if (showWebRtcWarning) {
+        WebRtcEnableDialog(
+            onConfirm = {
+                showWebRtcWarning = false
+                onUpdateSettings { it.copy(webRtcEnabled = true) }
+            },
+            onDismiss = { showWebRtcWarning = false }
+        )
+    }
 }
 
 @Composable
@@ -363,4 +378,29 @@ private fun PrivacySwitchRow(
         Spacer(Modifier.width(8.dp))
         Switch(checked = checked, onCheckedChange = onCheckedChange)
     }
+}
+
+
+/** Warning shown before turning WebRTC on, shared by Settings and Shield. */
+@Composable
+internal fun WebRtcEnableDialog(onConfirm: () -> Unit, onDismiss: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Turn on WebRTC?") },
+        text = {
+            Text(
+                "WebRTC is needed for video calls in the browser, but it can " +
+                    "reveal your IP address to websites, even with tracking " +
+                    "protection on. Privacy score sites will rate you lower. " +
+                    "Keep it off unless a call site needs it, and reload open " +
+                    "pages after changing this."
+            )
+        },
+        confirmButton = {
+            Button(onClick = onConfirm) { Text("Turn on") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Keep off") }
+        }
+    )
 }

@@ -739,6 +739,7 @@ private fun PrivacySubpage(
     onClearBrowsingData: (history: Boolean, cookies: Boolean, cache: Boolean, storage: Boolean) -> Unit
 ) {
     var showClearDialog by remember { mutableStateOf(false) }
+    var showWebRtcWarning by remember { mutableStateOf(false) }
 
     LazyColumn(contentPadding = PaddingValues(vertical = 8.dp)) {
         item {
@@ -798,8 +799,8 @@ private fun PrivacySubpage(
             )
             SettingsGroupHeader("Privacy level")
             Text(
-                "Balanced keeps strong tracking protection and WebRTC leak " +
-                    "protection while looking like a normal phone, so Google rarely " +
+                "Balanced keeps strong tracking protection, WebRTC off, and a " +
+                    "normal phone look, so Google rarely " +
                     "shows a captcha. Strict spoofs timezone and randomizes canvas; " +
                     "it protects more, but privacy score sites rate it lower. " +
                     "Neither level hides your IP like a VPN.",
@@ -844,6 +845,17 @@ private fun PrivacySubpage(
                     }
                 }
             }
+            SettingsSwitchItem(
+                title = "WebRTC (video calls)",
+                subtitle = "Off by default in both levels, so sites cannot use " +
+                    "WebRTC to reveal your IP address. Turn on only for video " +
+                    "call sites, then reload open pages.",
+                checked = settings.webRtcEnabled,
+                onCheckedChange = { v ->
+                    if (v) showWebRtcWarning = true
+                    else onUpdateSettings { it.copy(webRtcEnabled = false) }
+                }
+            )
             HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.16f))
             SettingsGroupHeader("Encrypted DNS (DNS-over-HTTPS)")
             Text(
@@ -897,6 +909,16 @@ private fun PrivacySubpage(
         }
     }
 
+    if (showWebRtcWarning) {
+        WebRtcEnableDialog(
+            onConfirm = {
+                showWebRtcWarning = false
+                onUpdateSettings { it.copy(webRtcEnabled = true) }
+            },
+            onDismiss = { showWebRtcWarning = false }
+        )
+    }
+
     if (showClearDialog) {
         var clearHist by remember { mutableStateOf(true) }
         var clearCook by remember { mutableStateOf(true) }
@@ -945,6 +967,16 @@ private fun SiteSettingsSubpage(
     onUpdateSettings: ((BrowserSettings) -> BrowserSettings) -> Unit,
     onOpenShield: () -> Unit
 ) {
+    var showSiteWebRtcWarning by remember { mutableStateOf(false) }
+    if (showSiteWebRtcWarning) {
+        WebRtcEnableDialog(
+            onConfirm = {
+                showSiteWebRtcWarning = false
+                onUpdateSettings { it.copy(webRtcEnabled = true) }
+            },
+            onDismiss = { showSiteWebRtcWarning = false }
+        )
+    }
     LazyColumn(contentPadding = PaddingValues(vertical = 8.dp)) {
         item {
             SettingsSwitchItem(
@@ -954,10 +986,15 @@ private fun SiteSettingsSubpage(
                 onCheckedChange = { v -> onUpdateSettings { it.copy(javascriptEnabled = v) } }
             )
             SettingsSwitchItem(
-                title = "Automatically deny WebRTC camera & mic",
-                subtitle = "Block media permission prompts from websites without asking",
-                checked = settings.blockWebRtcMediaAuto,
-                onCheckedChange = { v -> onUpdateSettings { it.copy(blockWebRtcMediaAuto = v) } }
+                title = "WebRTC (video calls)",
+                subtitle = "Off by default. On lets sites use video calls, but " +
+                    "WebRTC can reveal your IP address to sites. Reload open " +
+                    "pages after changing this.",
+                checked = settings.webRtcEnabled,
+                onCheckedChange = { v ->
+                    if (v) showSiteWebRtcWarning = true
+                    else onUpdateSettings { it.copy(webRtcEnabled = false) }
+                }
             )
             HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.16f))
             SettingsNavigationItem(
