@@ -5,6 +5,7 @@ import android.content.Intent
 import android.net.Uri
 import android.webkit.URLUtil
 import com.example.BuildConfig
+import com.example.core.SafeCall
 import com.example.data.model.BrowserSettings
 import com.example.data.model.DohProvider
 import com.example.data.model.ReaderArticle
@@ -104,23 +105,53 @@ class BrowserEngineManager(
     var onPromptRequested: ((PendingPrompt) -> Unit)? = null
     var onFilePromptRequested: ((mimeTypes: Array<String>, multiple: Boolean, result: (List<Uri>) -> Unit) -> Unit)? = null
     var onContextMenu: ((tabId: String, linkUri: String?, srcUri: String?, linkText: String?) -> Unit)? = null
+    var onEngineError: ((String) -> Unit)? = null
+
+    /** Last engine start failure, shown on the friendly error screen. */
+    @Volatile
+    var lastEngineError: String? = null
+        private set
 
     // ------------------------------------------------------------ runtime
 
-    fun runtime(): GeckoRuntime {
+    /**
+     * The one GeckoRuntime, or null when it cannot start. GeckoRuntime.create
+     * is UI-thread only; calling it from a background thread can poison the
+     * native engine and crash the app on open, so off-main calls refuse here
+     * instead of touching Gecko at all.
+     */
+    fun runtimeOrNull(): GeckoRuntime? {
         runtime?.let { return it }
+        if (!SafeCall.isMainThread()) {
+            lastEngineError = "Engine start was requested off the main thread."
+            return null
+        }
         synchronized(this) {
             runtime?.let { return it }
-            val created = GeckoRuntime.create(appContext, buildRuntimeSettings(currentSettings))
+            val created = SafeCall.safeCall<GeckoRuntime?>("engine-create", null) {
+                GeckoRuntime.create(appContext, buildRuntimeSettings(currentSettings))
+            }
+            if (created == null) {
+                lastEngineError =
+                    "The Firefox engine could not start on this device. " +
+                        "It needs a 64-bit (arm64) phone and enough free storage."
+                SafeCall.safeRun("engine-error-callback") {
+                    onEngineError?.invoke(lastEngineError.orEmpty())
+                }
+                return null
+            }
             runtime = created
+            lastEngineError = null
             applyGeckoPrefs(currentSettings)
             return created
         }
     }
 
-    /** Warm the engine early so the first page feels instant. Safe to call repeatedly. */
+    /** Warm the engine early so the first page feels instant. Safe from any thread. */
     fun warmUp() {
-        runCatching { runtime().warmUp() }
+        SafeCall.runOnMainThread("engine-warmup") {
+            runtimeOrNull()?.let { rt -> SafeCall.safeRun("engine-warmup-run") { rt.warmUp() } }
+        }
     }
 
     private fun buildRuntimeSettings(s: BrowserSettings): GeckoRuntimeSettings {
@@ -184,6 +215,12 @@ class BrowserEngineManager(
 
     /** Re-apply settings to the live runtime and every open session. */
     fun applySettingsToAll(desktopByTabId: Map<String, Boolean>, privateByTabId: Map<String, Boolean>) {
+        if (!SafeCall.isMainThread()) {
+            SafeCall.runOnMainThread("engine-apply-settings") {
+                applySettingsToAll(desktopByTabId, privateByTabId)
+            }
+            return
+        }
         val s = currentSettings
         runtime?.let { rt ->
             runCatching {
@@ -243,7 +280,6 @@ class BrowserEngineManager(
         boolPref("network.dns.echconfig.enabled", true)
         boolPref("network.dns.http3_echconfig.enabled", true)
         // Back/forward cache for instant back navigation.
-        boolPref("browser.sessionhistory.max_total_viewers", true)
         intPref("browser.sessionhistory.max_total_viewers", 4)
         // Fingerprinting resistance and referrer trimming.
         boolPref("privacy.resistFingerprinting", s.fingerprintingHardening)
@@ -261,21 +297,35 @@ class BrowserEngineManager(
 
     // ------------------------------------------------------------ tabs
 
+    /**
+     * The GeckoView for a tab, or null when the engine cannot start. The UI
+     * shows a friendly error screen with retry instead of crashing.
+     */
     fun getOrCreateView(
         context: Context,
         tabId: String,
         isPrivate: Boolean,
         isDesktopMode: Boolean
-    ): GeckoView {
-        val state = tabs.getOrPut(tabId) { createTabState(tabId, isPrivate, isDesktopMode) }
-        state.isDesktopMode = isDesktopMode
-        applySessionSettings(state)
-        val existing = state.view
-        if (existing != null && existing.context == context) return existing
-        val view = GeckoView(context)
-        view.setSession(state.session)
-        state.view = view
-        return view
+    ): GeckoView? {
+        if (runtimeOrNull() == null) return null
+        return SafeCall.safeCall<GeckoView?>("engine-view", null) {
+            val state = tabs.getOrPut(tabId) { createTabState(tabId, isPrivate, isDesktopMode) }
+            state.isDesktopMode = isDesktopMode
+            applySessionSettings(state)
+            val existing = state.view
+            if (existing != null && existing.context == context) {
+                existing
+            } else {
+                val view = GeckoView(context)
+                view.setSession(state.session)
+                state.view = view
+                view
+            }
+        }.also { view ->
+            if (view == null && lastEngineError == null) {
+                lastEngineError = "The page view could not be created. Please try again."
+            }
+        }
     }
 
     private fun createTabState(tabId: String, isPrivate: Boolean, isDesktopMode: Boolean): TabState {
@@ -290,7 +340,7 @@ class BrowserEngineManager(
         val state = TabState(session, isPrivate, isDesktopMode)
         sessionToTabId[session] = tabId
         wireDelegates(tabId, state)
-        session.open(runtime())
+        session.open(runtimeOrNull() ?: throw IllegalStateException("Engine unavailable"))
         return state
     }
 
@@ -323,6 +373,7 @@ class BrowserEngineManager(
     }
 
     private fun emitState(tabId: String, state: TabState) {
+        SafeCall.safeRun("engine-emit-state") {
         onTabStateChanged?.invoke(
             tabId,
             state.url,
@@ -332,6 +383,7 @@ class BrowserEngineManager(
             state.canBack,
             state.canForward
         )
+        }
     }
 
     // ------------------------------------------------------------ delegates
@@ -525,7 +577,7 @@ class BrowserEngineManager(
                 val origin = runCatching { Uri.parse(perm.uri).host ?: perm.uri }.getOrDefault(perm.uri)
                 onPermissionRequested?.invoke(
                     PendingWebPermission(tabId, origin, listOf(resource)) { granted ->
-                        result.complete(
+                        result.completeSafely(
                             if (granted) {
                                 GeckoSession.PermissionDelegate.ContentPermission.VALUE_ALLOW
                             } else {
@@ -533,7 +585,7 @@ class BrowserEngineManager(
                             }
                         )
                     }
-                ) ?: result.complete(GeckoSession.PermissionDelegate.ContentPermission.VALUE_DENY)
+                ) ?: result.completeSafely(GeckoSession.PermissionDelegate.ContentPermission.VALUE_DENY)
                 return result
             }
 
@@ -570,7 +622,7 @@ class BrowserEngineManager(
     private fun recoverSession(tabId: String, state: TabState) {
         val url = state.url
         runCatching {
-            if (!state.session.isOpen) state.session.open(runtime())
+            if (!state.session.isOpen) runtimeOrNull()?.let { state.session.open(it) }
             state.view?.setSession(state.session)
             if (url.isNotBlank()) state.session.loadUri(url)
         }
@@ -604,8 +656,8 @@ class BrowserEngineManager(
                     title = prompt.title ?: state.title.ifBlank { "Helix Browser" },
                     message = prompt.message.orEmpty(),
                     kind = PendingPrompt.Kind.ALERT,
-                    onConfirm = { result.complete(prompt.dismiss()) },
-                    onDismiss = { result.complete(prompt.dismiss()) }
+                    onConfirm = { result.completeSafely(prompt.dismiss()) },
+                    onDismiss = { result.completeSafely(prompt.dismiss()) }
                 ), result
             )
             return result
@@ -622,12 +674,12 @@ class BrowserEngineManager(
                     message = prompt.message.orEmpty(),
                     kind = PendingPrompt.Kind.CONFIRM,
                     onConfirm = {
-                        result.complete(
+                        result.completeSafely(
                             prompt.confirm(GeckoSession.PromptDelegate.ButtonPrompt.Type.POSITIVE)
                         )
                     },
                     onDismiss = {
-                        result.complete(
+                        result.completeSafely(
                             prompt.confirm(GeckoSession.PromptDelegate.ButtonPrompt.Type.NEGATIVE)
                         )
                     }
@@ -647,8 +699,8 @@ class BrowserEngineManager(
                     message = prompt.message.orEmpty(),
                     kind = PendingPrompt.Kind.TEXT,
                     defaultValue = prompt.defaultValue.orEmpty(),
-                    onConfirm = { result.complete(prompt.confirm(it.orEmpty())) },
-                    onDismiss = { result.complete(prompt.dismiss()) }
+                    onConfirm = { result.completeSafely(prompt.confirm(it.orEmpty())) },
+                    onDismiss = { result.completeSafely(prompt.dismiss()) }
                 ), result
             )
             return result
@@ -664,8 +716,8 @@ class BrowserEngineManager(
                     title = "Sign in required",
                     message = prompt.message ?: "Enter password for ${state.url}",
                     kind = PendingPrompt.Kind.AUTH,
-                    onConfirm = { result.complete(prompt.confirm(it.orEmpty())) },
-                    onDismiss = { result.complete(prompt.dismiss()) }
+                    onConfirm = { result.completeSafely(prompt.confirm(it.orEmpty())) },
+                    onDismiss = { result.completeSafely(prompt.dismiss()) }
                 ), result
             )
             return result
@@ -686,12 +738,12 @@ class BrowserEngineManager(
                     onConfirm = { picked ->
                         val choice = choices.firstOrNull { it.label == picked }
                         if (choice != null) {
-                            result.complete(prompt.confirm(choice.id))
+                            result.completeSafely(prompt.confirm(choice.id))
                         } else {
-                            result.complete(prompt.dismiss())
+                            result.completeSafely(prompt.dismiss())
                         }
                     },
-                    onDismiss = { result.complete(prompt.dismiss()) }
+                    onDismiss = { result.completeSafely(prompt.dismiss()) }
                 ), result
             )
             return result
@@ -708,8 +760,8 @@ class BrowserEngineManager(
                     message = "Enter a color like #38bdf8",
                     kind = PendingPrompt.Kind.COLOR,
                     defaultValue = prompt.defaultValue ?: "#38bdf8",
-                    onConfirm = { result.complete(prompt.confirm(it?.ifBlank { "#38bdf8" } ?: "#38bdf8")) },
-                    onDismiss = { result.complete(prompt.dismiss()) }
+                    onConfirm = { result.completeSafely(prompt.confirm(it?.ifBlank { "#38bdf8" } ?: "#38bdf8")) },
+                    onDismiss = { result.completeSafely(prompt.dismiss()) }
                 ), result
             )
             return result
@@ -726,8 +778,8 @@ class BrowserEngineManager(
                     message = "Format depends on the field, for example 2026-12-14 or 14:30",
                     kind = PendingPrompt.Kind.DATE_TIME,
                     defaultValue = prompt.defaultValue.orEmpty(),
-                    onConfirm = { result.complete(prompt.confirm(it.orEmpty())) },
-                    onDismiss = { result.complete(prompt.dismiss()) }
+                    onConfirm = { result.completeSafely(prompt.confirm(it.orEmpty())) },
+                    onDismiss = { result.completeSafely(prompt.dismiss()) }
                 ), result
             )
             return result
@@ -743,8 +795,8 @@ class BrowserEngineManager(
                     title = "Leave this page?",
                     message = "Changes you made may not be saved.",
                     kind = PendingPrompt.Kind.BEFORE_UNLOAD,
-                    onConfirm = { result.complete(prompt.confirm(AllowOrDeny.ALLOW)) },
-                    onDismiss = { result.complete(prompt.confirm(AllowOrDeny.DENY)) }
+                    onConfirm = { result.completeSafely(prompt.confirm(AllowOrDeny.ALLOW)) },
+                    onDismiss = { result.completeSafely(prompt.confirm(AllowOrDeny.DENY)) }
                 ), result
             )
             return result
@@ -759,16 +811,16 @@ class BrowserEngineManager(
             val multiple = prompt.type == GeckoSession.PromptDelegate.FilePrompt.Type.MULTIPLE
             val handler = onFilePromptRequested
             if (handler == null) {
-                result.complete(prompt.dismiss())
+                result.completeSafely(prompt.dismiss())
                 return result
             }
             handler(mimeTypes, multiple) { uris ->
                 if (uris.isEmpty()) {
-                    result.complete(prompt.dismiss())
+                    result.completeSafely(prompt.dismiss())
                 } else {
                     runCatching {
-                        result.complete(prompt.confirm(appContext, uris.toTypedArray()))
-                    }.onFailure { result.complete(prompt.dismiss()) }
+                        result.completeSafely(prompt.confirm(appContext, uris.toTypedArray()))
+                    }.onFailure { result.completeSafely(prompt.dismiss()) }
                 }
             }
             return result
@@ -807,9 +859,20 @@ class BrowserEngineManager(
             // Stream already carries the session cookies; save it directly.
             Thread {
                 runCatching {
-                    val name = URLUtil.guessFileName(url, disposition, contentType)
-                    val dir = File(appContext.getExternalFilesDir(null), "Downloads").apply { mkdirs() }
-                    val file = File(dir, name)
+                    val name = SafeCall.sanitizeFileName(
+                        URLUtil.guessFileName(url, disposition, contentType)
+                    )
+                    val baseDir = appContext.getExternalFilesDir(null) ?: appContext.filesDir
+                    val dir = File(baseDir, "Downloads").apply { mkdirs() }
+                    var file = File(dir, name)
+                    var suffix = 1
+                    while (file.exists()) {
+                        val dot = name.lastIndexOf('.')
+                        val stem = if (dot > 0) name.substring(0, dot) else name
+                        val ext = if (dot > 0) name.substring(dot) else ""
+                        file = File(dir, "$stem ($suffix)$ext")
+                        suffix++
+                    }
                     body.use { input -> file.outputStream().use { input.copyTo(it) } }
                     onDownloadRequested?.invoke(
                         file.toURI().toString(), "", disposition, contentType, file.length()
@@ -845,8 +908,8 @@ class BrowserEngineManager(
                 val launched = runCatching { appContext.startActivity(intent) }.isSuccess
                 if (launched) return
             }
-            if (!fallback.isNullOrBlank()) {
-                onNewTabRequested?.invoke(fallback, false)
+            if (SafeCall.isSafeWebUrl(fallback)) {
+                onNewTabRequested?.invoke(fallback.orEmpty(), false)
                 return
             }
             onToast?.invoke("No app found for this link")
@@ -871,10 +934,11 @@ class BrowserEngineManager(
               a.btn{display:inline-block;margin-top:16px;padding:12px 28px;border-radius:999px;
                     background:#38bdf8;color:#06101c;text-decoration:none;font-weight:bold}
             </style></head><body><div class="card">
-            <h1>✦ Page could not load</h1>
+            <h1>✦ This page took a wrong turn</h1>
             <p>$safeUrl</p>
-            <p>The connection may be blocked or offline. Helix already uses encrypted DNS.
-               Check your connection, or try again in a moment.</p>
+            <p>No worries, it happens. The connection may be blocked or offline.
+               Helix already uses encrypted DNS to slip past most blocks.
+               Check your connection, take a breath, and try again.</p>
             <a class="btn" href="$safeUrl">Try again</a>
             </div></body></html>
         """.trimIndent()
@@ -884,6 +948,11 @@ class BrowserEngineManager(
     // ------------------------------------------------------------ navigation ops
 
     fun loadUrl(tabId: String, rawUrl: String) {
+        val scheme = rawUrl.substringBefore(':', "").lowercase()
+        if (scheme !in WEB_SCHEMES && scheme != "helix") {
+            SafeCall.safeRun("engine-load-blocked") { onToast?.invoke("That link type is not supported") }
+            return
+        }
         val state = tabs[tabId] ?: return
         state.url = rawUrl
         state.loadedOnce = true
@@ -896,21 +965,20 @@ class BrowserEngineManager(
     fun goBack(tabId: String): Boolean {
         val state = tabs[tabId] ?: return false
         if (!state.canBack) return false
-        state.session.goBack()
-        return true
+        return SafeCall.safeRun("engine-go-back") { state.session.goBack() }
     }
 
     fun goForward(tabId: String) {
         val state = tabs[tabId] ?: return
-        if (state.canForward) state.session.goForward()
+        if (state.canForward) SafeCall.safeRun("engine-go-forward") { state.session.goForward() }
     }
 
     fun reload(tabId: String) {
-        tabs[tabId]?.session?.reload()
+        SafeCall.safeRun("engine-reload") { tabs[tabId]?.session?.reload() }
     }
 
     fun stopLoading(tabId: String) {
-        tabs[tabId]?.session?.stop()
+        SafeCall.safeRun("engine-stop") { tabs[tabId]?.session?.stop() }
     }
 
     fun exitFullscreen(tabId: String) {
@@ -1017,6 +1085,12 @@ class BrowserEngineManager(
     }
 
     fun clearAllWebData(clearCookies: Boolean, clearCache: Boolean, clearStorage: Boolean) {
+        if (!SafeCall.isMainThread()) {
+            SafeCall.runOnMainThread("engine-clear-data") {
+                clearAllWebData(clearCookies, clearCache, clearStorage)
+            }
+            return
+        }
         val rt = runtime ?: return
         var flags = 0L
         if (clearCookies) flags = flags or StorageController.ClearFlags.COOKIES
@@ -1047,27 +1121,50 @@ class BrowserEngineManager(
     // ------------------------------------------------------------ add-ons
 
     fun listAddOns(onResult: (List<AddOnInfo>) -> Unit) {
+        SafeCall.runOnMainThread("addons-list") {
+        val rt = runtimeOrNull()
+        if (rt == null) {
+            onResult(emptyList())
+            return@runOnMainThread
+        }
         runCatching {
-            runtime().webExtensionController.list()
+            rt.webExtensionController.list()
                 .accept({ list ->
                     onResult(list.orEmpty().map { it.toAddOnInfo() })
                 }, { onResult(emptyList()) })
         }.onFailure { onResult(emptyList()) }
+        }
     }
 
     fun installAddOn(uri: String, onResult: (Boolean, String) -> Unit) {
+        if (!uri.startsWith("https://", ignoreCase = true)) {
+            onResult(false, "Add-ons must come from an https link")
+            return
+        }
+        SafeCall.runOnMainThread("addons-install") {
+        val rt = runtimeOrNull()
+        if (rt == null) {
+            onResult(false, "Engine is not ready yet, try again in a moment")
+            return@runOnMainThread
+        }
         runCatching {
-            runtime().webExtensionController.install(uri)
+            rt.webExtensionController.install(uri)
                 .accept({ ext ->
                     onResult(true, "Installed ${ext?.metaData?.name ?: "add-on"}")
                 }, { e ->
                     onResult(false, "Install failed: ${e?.message ?: "unknown error"}")
                 })
         }.onFailure { onResult(false, "Install failed: ${it.message}") }
+        }
     }
 
     fun setAddOnEnabled(id: String, enabled: Boolean, onDone: () -> Unit) {
-        val controller = runtime().webExtensionController
+        SafeCall.runOnMainThread("addons-toggle") {
+        val controller = runtimeOrNull()?.webExtensionController
+        if (controller == null) {
+            onDone()
+            return@runOnMainThread
+        }
         controller.list().accept({ list ->
             val ext = list.orEmpty().firstOrNull { it.id == id }
             if (ext == null) {
@@ -1081,10 +1178,16 @@ class BrowserEngineManager(
             }
             op.accept({ onDone() }, { onDone() })
         }, { onDone() })
+        }
     }
 
     fun uninstallAddOn(id: String, onDone: () -> Unit) {
-        val controller = runtime().webExtensionController
+        SafeCall.runOnMainThread("addons-uninstall") {
+        val controller = runtimeOrNull()?.webExtensionController
+        if (controller == null) {
+            onDone()
+            return@runOnMainThread
+        }
         controller.list().accept({ list ->
             val ext = list.orEmpty().firstOrNull { it.id == id }
             if (ext == null) {
@@ -1093,6 +1196,7 @@ class BrowserEngineManager(
             }
             controller.uninstall(ext).accept({ onDone() }, { onDone() })
         }, { onDone() })
+        }
     }
 
     private fun WebExtension.toAddOnInfo(): AddOnInfo = AddOnInfo(
@@ -1132,4 +1236,9 @@ class BrowserEngineManager(
             }
         }
     }
+}
+
+/** Completing a GeckoResult twice throws; prompts must never crash the app. */
+private fun <T> GeckoResult<T>.completeSafely(value: T) {
+    SafeCall.safeRun("gecko-result-complete") { complete(value) }
 }

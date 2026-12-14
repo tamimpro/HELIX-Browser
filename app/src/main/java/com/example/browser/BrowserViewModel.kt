@@ -8,6 +8,7 @@ import android.os.Environment
 import android.webkit.URLUtil
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.core.SafeCall
 import com.example.data.local.AdBlockRuleEntity
 import com.example.data.local.BookmarkEntity
 import com.example.data.local.DownloadEntity
@@ -28,6 +29,7 @@ import com.example.data.model.TabGroup
 import com.example.data.model.TabGroupColor
 import com.example.privacy.AdBlockEngine
 import com.example.privacy.PrivacyShieldStats
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -44,6 +46,16 @@ import java.io.File
 import java.util.UUID
 
 class BrowserViewModel(application: Application) : AndroidViewModel(application) {
+
+    private val ioErrorHandler = CoroutineExceptionHandler { _, error ->
+        android.util.Log.w("HelixViewModel", "Background work failed safely", error)
+    }
+
+    private fun launchIo(block: suspend () -> Unit) {
+        viewModelScope.launch(Dispatchers.IO + ioErrorHandler) {
+            runCatching { block() }
+        }
+    }
 
     private val db = HelixDatabase.getInstance(application)
     private val prefsRepo = PreferencesRepository(application)
@@ -167,7 +179,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
         engineManager.onPageVisited = { _, url, title, isPrivate ->
             if (!isPrivate) {
-                viewModelScope.launch(Dispatchers.IO) {
+                launchIo {
                     val existing = db.historyDao().findByUrl(url)
                     if (existing != null) {
                         db.historyDao().insert(
@@ -230,7 +242,9 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     fun resolvePrompt(confirm: Boolean, value: String? = null) {
         val prompt = _pendingPrompt.value ?: return
         _pendingPrompt.value = null
-        if (confirm) prompt.onConfirm(value) else prompt.onDismiss()
+        SafeCall.safeRun("prompt-resolve") {
+            if (confirm) prompt.onConfirm(value) else prompt.onDismiss()
+        }
     }
 
     fun exitFullscreen() {
@@ -239,7 +253,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     }
 
     private fun initializeLocalState() {
-        viewModelScope.launch(Dispatchers.IO) {
+        launchIo {
             val initialSettings = prefsRepo.settingsFlow.first()
             adBlockEngine.updateSettings(initialSettings)
             engineManager.currentSettings = initialSettings
@@ -263,7 +277,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             }
         }
 
-        viewModelScope.launch {
+        viewModelScope.launch(ioErrorHandler) {
             settings.collect { s ->
                 adBlockEngine.updateSettings(s)
                 engineManager.currentSettings = s
@@ -274,20 +288,27 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             }
         }
 
-        viewModelScope.launch {
+        viewModelScope.launch(ioErrorHandler) {
             adBlockRules.collect { rules ->
                 adBlockEngine.updateUserRules(rules)
             }
         }
 
-        viewModelScope.launch(Dispatchers.IO) {
-            engineManager.warmUp()
-        }
+        // The engine starts lazily on the first page view, on the main
+        // thread. GeckoRuntime.create is UI-thread only; the old code warmed
+        // it up from Dispatchers.IO, which can poison the native engine and
+        // crash the app on open. Lazy start also means the homepage,
+        // bookmarks and history always open even if the engine cannot.
     }
 
     fun activeTab(): BrowserTab {
         val current = _tabs.value
-        return current.firstOrNull { it.id == _activeTabId.value } ?: current.first()
+        return current.firstOrNull { it.id == _activeTabId.value }
+            ?: current.firstOrNull()
+            ?: BrowserTab(id = newTabId()).also { fresh ->
+                _tabs.value = listOf(fresh)
+                _activeTabId.value = fresh.id
+            }
     }
 
     fun navigateActiveTab(rawInput: String) {
@@ -502,13 +523,13 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     // --- Shortcuts ---
     fun addOrUpdateShortcut(id: Long = 0L, title: String, url: String, category: String = "Custom") {
         val cleanUrl = if (url.startsWith("http://") || url.startsWith("https://")) url else "https://$url"
-        viewModelScope.launch(Dispatchers.IO) {
+        launchIo {
             db.shortcutDao().insert(ShortcutEntity(id = id, title = title.trim(), url = cleanUrl.trim(), category = category))
         }
     }
 
     fun deleteShortcut(id: Long) {
-        viewModelScope.launch(Dispatchers.IO) { db.shortcutDao().deleteById(id) }
+        launchIo { db.shortcutDao().deleteById(id) }
     }
 
     // --- Bookmarks ---
@@ -518,7 +539,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             showToast("Cannot bookmark the homepage")
             return
         }
-        viewModelScope.launch(Dispatchers.IO) {
+        launchIo {
             val existing = db.bookmarkDao().findByUrl(tab.url)
             if (existing != null) {
                 db.bookmarkDao().deleteById(existing.id)
@@ -532,13 +553,13 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     fun addBookmark(title: String, url: String, folder: String) {
         val cleanUrl = if (url.startsWith("http://") || url.startsWith("https://")) url else "https://$url"
-        viewModelScope.launch(Dispatchers.IO) {
+        launchIo {
             db.bookmarkDao().insert(BookmarkEntity(title = title.trim(), url = cleanUrl.trim(), folder = folder.trim().ifBlank { "General" }))
         }
     }
 
     fun deleteBookmark(id: Long) {
-        viewModelScope.launch(Dispatchers.IO) { db.bookmarkDao().deleteById(id) }
+        launchIo { db.bookmarkDao().deleteById(id) }
     }
 
     fun exportBookmarksJson(): String {
@@ -554,7 +575,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun importBookmarksJson(rawJson: String) {
-        viewModelScope.launch(Dispatchers.IO) {
+        launchIo {
             val imported = runCatching {
                 val root = JSONObject(rawJson)
                 val arr = root.optJSONArray("helix_bookmarks") ?: JSONArray()
@@ -579,19 +600,19 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     // --- History ---
     fun deleteHistoryItem(id: Long) {
-        viewModelScope.launch(Dispatchers.IO) { db.historyDao().deleteById(id) }
+        launchIo { db.historyDao().deleteById(id) }
     }
 
     fun clearHistory() {
-        viewModelScope.launch(Dispatchers.IO) { db.historyDao().clearAll() }
+        launchIo { db.historyDao().clearAll() }
     }
 
     // --- Downloads ---
     private fun enqueueNativeDownload(url: String, contentDisposition: String, mimeType: String, contentLength: Long) {
         val context = getApplication<Application>()
-        val fileName = URLUtil.guessFileName(url, contentDisposition, mimeType)
+        val fileName = SafeCall.sanitizeFileName(URLUtil.guessFileName(url, contentDisposition, mimeType))
         if (url.startsWith("file://")) {
-            viewModelScope.launch(Dispatchers.IO) {
+            launchIo {
                 db.downloadDao().insert(
                     DownloadEntity(
                         systemDownloadId = -1L,
@@ -606,7 +627,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             }
             return
         }
-        viewModelScope.launch(Dispatchers.IO) {
+        launchIo {
             val sysId = runCatching {
                 val dm = context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
                 val req = DownloadManager.Request(Uri.parse(url)).apply {
@@ -634,30 +655,30 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun deleteDownloadRecord(id: Long) {
-        viewModelScope.launch(Dispatchers.IO) { db.downloadDao().deleteById(id) }
+        launchIo { db.downloadDao().deleteById(id) }
     }
 
     fun clearDownloads() {
-        viewModelScope.launch(Dispatchers.IO) { db.downloadDao().clearAll() }
+        launchIo { db.downloadDao().clearAll() }
     }
 
     // --- Adblock & Privacy ---
     fun addAdBlockRule(pattern: String, isAllowlist: Boolean) {
         val clean = pattern.trim().lowercase()
         if (clean.isBlank()) return
-        viewModelScope.launch(Dispatchers.IO) {
+        launchIo {
             db.adBlockRuleDao().insert(AdBlockRuleEntity(pattern = clean, isAllowlist = isAllowlist))
         }
     }
 
     fun deleteAdBlockRule(id: Long) {
-        viewModelScope.launch(Dispatchers.IO) { db.adBlockRuleDao().deleteById(id) }
+        launchIo { db.adBlockRuleDao().deleteById(id) }
     }
 
     fun toggleAllowlistForHost(host: String) {
         val clean = host.trim().lowercase().removePrefix("www.")
         if (clean.isBlank()) return
-        viewModelScope.launch(Dispatchers.IO) {
+        launchIo {
             if (adBlockEngine.isHostAllowlisted(clean)) {
                 db.adBlockRuleDao().removeAllowlistHost(clean)
                 showToast("Helix Shield re-enabled on $clean")
@@ -669,7 +690,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun clearBrowsingData(history: Boolean, cookies: Boolean, cache: Boolean, storage: Boolean) {
-        viewModelScope.launch(Dispatchers.IO) {
+        launchIo {
             if (history) db.historyDao().clearAll()
         }
         engineManager.clearAllWebData(clearCookies = cookies, clearCache = cache, clearStorage = storage)
@@ -740,13 +761,13 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     fun resolveWebPermission(granted: Boolean) {
         val pending = _pendingPermission.value ?: return
         _pendingPermission.value = null
-        pending.onResult(granted)
+        SafeCall.safeRun("permission-resolve") { pending.onResult(granted) }
     }
 
     // --- Session Persistence ---
     private fun persistSession() {
         val normalTabs = _tabs.value.filterNot { it.isPrivate }
-        viewModelScope.launch(Dispatchers.IO) {
+        launchIo {
             db.savedTabDao().clearAll()
             db.savedTabDao().insertAll(
                 normalTabs.mapIndexed { idx, t ->
