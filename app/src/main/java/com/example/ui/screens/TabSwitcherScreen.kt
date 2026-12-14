@@ -293,6 +293,83 @@ fun TabSwitcherScreen(
             }
         }
     }
+
+    if (showNewGroupDialog) {
+        var groupName by remember { mutableStateOf("") }
+        var selectedColor by remember { mutableStateOf(TabGroupColor.CYAN) }
+        AlertDialog(
+            onDismissRequest = { showNewGroupDialog = false },
+            title = { Text("Create Tab Group") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    OutlinedTextField(
+                        value = groupName,
+                        onValueChange = { groupName = it },
+                        label = { Text("Group Name (e.g. Astronomy, Research)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        TabGroupColor.entries.forEach { color ->
+                            Box(
+                                modifier = Modifier
+                                    .size(32.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(color.colorHex))
+                                    .clickable { selectedColor = color }
+                                    .padding(3.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                if (selectedColor == color) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(12.dp)
+                                            .clip(CircleShape)
+                                            .background(Color.White)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    onCreateTabGroup(groupName, selectedColor, activeTabId)
+                    showNewGroupDialog = false
+                }) { Text("Create") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showNewGroupDialog = false }) { Text("Cancel") }
+            }
+        )
+    }
+
+    groupTargetTabId?.let { targetId ->
+        AlertDialog(
+            onDismissRequest = { groupTargetTabId = null },
+            title = { Text("Assign Tab to Group") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    TextButton(onClick = {
+                        onAssignTabToGroup(targetId, null)
+                        groupTargetTabId = null
+                    }) { Text("No Group") }
+                    tabGroups.forEach { grp ->
+                        TextButton(onClick = {
+                            onAssignTabToGroup(targetId, grp.id)
+                            groupTargetTabId = null
+                        }) {
+                            Text(grp.name, color = Color(grp.color.colorHex))
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { groupTargetTabId = null }) { Text("Close") }
+            }
+        )
+    }
 }
 
 @Composable
@@ -465,83 +542,5 @@ private fun TabPreviewCard(
                 }
             }
         }
-    }
-}
-
-    if (showNewGroupDialog) {
-        var groupName by remember { mutableStateOf("") }
-        var selectedColor by remember { mutableStateOf(TabGroupColor.CYAN) }
-        AlertDialog(
-            onDismissRequest = { showNewGroupDialog = false },
-            title = { Text("Create Tab Group") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    OutlinedTextField(
-                        value = groupName,
-                        onValueChange = { groupName = it },
-                        label = { Text("Group Name (e.g. Astronomy, Research)") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        TabGroupColor.entries.forEach { color ->
-                            Box(
-                                modifier = Modifier
-                                    .size(32.dp)
-                                    .clip(CircleShape)
-                                    .background(Color(color.colorHex))
-                                    .clickable { selectedColor = color }
-                                    .padding(3.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                if (selectedColor == color) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(12.dp)
-                                            .clip(CircleShape)
-                                            .background(Color.White)
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            },
-            confirmButton = {
-                Button(onClick = {
-                    onCreateTabGroup(groupName, selectedColor, activeTabId)
-                    showNewGroupDialog = false
-                }) { Text("Create") }
-            },
-            dismissButton = {
-                TextButton(onClick = { showNewGroupDialog = false }) { Text("Cancel") }
-            }
-        )
-    }
-
-    groupTargetTabId?.let { targetId ->
-        AlertDialog(
-            onDismissRequest = { groupTargetTabId = null },
-            title = { Text("Assign Tab to Group") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    TextButton(onClick = {
-                        onAssignTabToGroup(targetId, null)
-                        groupTargetTabId = null
-                    }) { Text("No Group") }
-                    tabGroups.forEach { grp ->
-                        TextButton(onClick = {
-                            onAssignTabToGroup(targetId, grp.id)
-                            groupTargetTabId = null
-                        }) {
-                            Text(grp.name, color = Color(grp.color.colorHex))
-                        }
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = { groupTargetTabId = null }) { Text("Close") }
-            }
-        )
     }
 }
