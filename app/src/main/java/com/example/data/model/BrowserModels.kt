@@ -169,6 +169,11 @@ data class BrowserSettings(
     val blockThirdPartyCookies: Boolean = true,
     val blockPopups: Boolean = true,
     val blockWebRtcMediaAuto: Boolean = false,
+    // WebRTC is off by default in both privacy levels: even with host
+    // obfuscation, the public (srflx) candidate can differ from the
+    // connection IP on dual-stack networks, which privacy score sites
+    // flag as an IP leak. Users can turn it on for video calls.
+    val webRtcEnabled: Boolean = false,
     val fingerprintingHardening: Boolean = false,
     val privacyLevel: PrivacyLevel = PrivacyLevel.BALANCED,
     val secureDnsLabel: String = "Cloudflare (1.1.1.1)",
@@ -200,7 +205,7 @@ enum class OverlayScreen {
 
 /**
  * Privacy level. Balanced is the default: strict tracking protection, cookie
- * isolation, encrypted DNS and WebRTC host obfuscation stay on, but the
+ * isolation and encrypted DNS stay on, WebRTC is off by default, but the
  * browser still looks like a normal phone (real timezone, natural canvas),
  * so sites like Google rarely throw a captcha and privacy score sites do
  * not flag the disguise itself. Strict turns on full fingerprinting
@@ -224,25 +229,29 @@ data class PrivacyPrefs(
     val resistFingerprinting: Boolean,
     val resistFingerprintingPrivate: Boolean,
     val fingerprintingProtection: Boolean,
+    /** media.peerconnection.enabled. False by default in both levels. */
+    val webRtcEnabled: Boolean,
     val webRtcObfuscateHostAddresses: Boolean,
     val webRtcDefaultAddressOnly: Boolean,
     val webRtcNoHost: Boolean
 )
 
-fun privacyPrefsFor(level: PrivacyLevel, blockWebRtcMediaAuto: Boolean): PrivacyPrefs =
+fun privacyPrefsFor(level: PrivacyLevel, webRtcEnabled: Boolean): PrivacyPrefs =
     when (level) {
         PrivacyLevel.BALANCED -> PrivacyPrefs(
             resistFingerprinting = false,
             resistFingerprintingPrivate = true,
             fingerprintingProtection = true,
+            webRtcEnabled = webRtcEnabled,
             webRtcObfuscateHostAddresses = true,
             webRtcDefaultAddressOnly = true,
-            webRtcNoHost = blockWebRtcMediaAuto
+            webRtcNoHost = !webRtcEnabled
         )
         PrivacyLevel.STRICT -> PrivacyPrefs(
             resistFingerprinting = true,
             resistFingerprintingPrivate = true,
             fingerprintingProtection = true,
+            webRtcEnabled = webRtcEnabled,
             webRtcObfuscateHostAddresses = true,
             webRtcDefaultAddressOnly = true,
             webRtcNoHost = true
@@ -263,5 +272,89 @@ fun isYouTubeUrl(url: String?): Boolean {
         host.endsWith(".youtube-nocookie.com")
 }
 
-const val HELIX_TUBE_URL = "https://m.youtube.com"
-const val HELIX_TUBE_NAME = "HelixTube"
+const val YOUTUBE_URL = "https://m.youtube.com"
+const val YOUTUBE_NAME = "YouTube"
+
+/**
+ * Prefer the mobile YouTube site, which fits phones and keeps background
+ * play and fullscreen working well. Desktop mode is left untouched.
+ * Pure logic, unit tested.
+ */
+fun normalizeYouTubeUrl(url: String, desktopMode: Boolean): String {
+    if (desktopMode || url.isBlank()) return url
+    val lower = url.lowercase()
+    return when {
+        lower.startsWith("https://www.youtube.com/") ->
+            "https://m.youtube.com/" + url.substring("https://www.youtube.com/".length)
+        lower == "https://www.youtube.com" -> YOUTUBE_URL
+        lower.startsWith("http://www.youtube.com/") ->
+            "https://m.youtube.com/" + url.substring("http://www.youtube.com/".length)
+        lower == "http://www.youtube.com" -> YOUTUBE_URL
+        lower.startsWith("https://youtube.com/") ->
+            "https://m.youtube.com/" + url.substring("https://youtube.com/".length)
+        lower == "https://youtube.com" -> YOUTUBE_URL
+        else -> url
+    }
+}
+
+fun isYouTubeShortsUrl(url: String?): Boolean =
+    isYouTubeUrl(url) && url.orEmpty().contains("/shorts/")
+
+/** How the activity should orient itself for fullscreen video. */
+enum class FullscreenOrientation { LANDSCAPE, PORTRAIT, SENSOR }
+
+/**
+ * Orientation for fullscreen video, like the YouTube app: a known video
+ * aspect ratio wins (landscape video rotates landscape, portrait video and
+ * Shorts stay portrait). Without a known aspect, YouTube watch pages are
+ * landscape, Shorts portrait, and other sites follow the sensor so the
+ * user can rotate either way. Pure logic, unit tested.
+ */
+fun fullscreenOrientationFor(
+    url: String?,
+    videoWidth: Int = 0,
+    videoHeight: Int = 0
+): FullscreenOrientation = when {
+    videoWidth > 0 && videoHeight > 0 ->
+        if (videoWidth >= videoHeight) FullscreenOrientation.LANDSCAPE
+        else FullscreenOrientation.PORTRAIT
+    isYouTubeShortsUrl(url) -> FullscreenOrientation.PORTRAIT
+    isYouTubeUrl(url) -> FullscreenOrientation.LANDSCAPE
+    else -> FullscreenOrientation.SENSOR
+}
+
+/**
+ * Chrome-style "open in new tab in group" plan. When the source tab is
+ * already in a group, the new tab joins that same group. When it is not,
+ * a new group is created and both the source tab and the new tab join it,
+ * exactly like Chrome. Pure logic, unit tested.
+ */
+data class GroupOpenPlan(
+    val groupId: String?,
+    val createGroupName: String?,
+    val createGroupColor: TabGroupColor?,
+    val assignSourceToGroup: Boolean
+)
+
+fun planOpenInCurrentGroup(
+    sourceGroupId: String?,
+    existingGroupIds: Set<String>,
+    sourceHost: String,
+    existingGroupCount: Int
+): GroupOpenPlan {
+    if (sourceGroupId != null && sourceGroupId in existingGroupIds) {
+        return GroupOpenPlan(
+            groupId = sourceGroupId,
+            createGroupName = null,
+            createGroupColor = null,
+            assignSourceToGroup = false
+        )
+    }
+    val colors = TabGroupColor.entries
+    return GroupOpenPlan(
+        groupId = null,
+        createGroupName = sourceHost.removePrefix("www.").ifBlank { "Group" },
+        createGroupColor = colors[existingGroupCount.mod(colors.size)],
+        assignSourceToGroup = true
+    )
+}
