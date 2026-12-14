@@ -6,6 +6,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ActivityInfo
 import android.os.Bundle
 import android.provider.Settings as AndroidSettings
 import android.speech.RecognizerIntent
@@ -68,7 +69,12 @@ import com.example.core.CrashGuard
 import com.example.core.SafeCall
 import com.example.core.ShortcutHelper
 import com.example.data.model.BrowserTab
-import com.example.data.model.HELIX_TUBE_URL
+import com.example.data.model.YOUTUBE_URL
+import com.example.data.model.FullscreenOrientation
+import com.example.data.model.fullscreenOrientationFor
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import com.example.data.model.TabGroupColor
 import com.example.ui.components.HelixMark
 import com.example.ui.components.PlayfulEmptyState
@@ -116,9 +122,15 @@ class MainActivity : ComponentActivity() {
             android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O
         ) {
             SafeCall.safeRun("enter-pip") {
+                val aspect = viewModel.videoAspect.value
+                val ratio = if (aspect != null && aspect.first > 0 && aspect.second > 0) {
+                    android.util.Rational(aspect.first, aspect.second)
+                } else {
+                    android.util.Rational(16, 9)
+                }
                 enterPictureInPictureMode(
                     android.app.PictureInPictureParams.Builder()
-                        .setAspectRatio(android.util.Rational(16, 9))
+                        .setAspectRatio(ratio)
                         .build()
                 )
             }
@@ -161,6 +173,8 @@ private fun HelixBrowserRoot(viewModel: BrowserViewModel) {
     val addOnsLoading by viewModel.addOnsLoading.collectAsStateWithLifecycle()
     val pendingPrompt by viewModel.pendingPrompt.collectAsStateWithLifecycle()
     val fullscreen by viewModel.fullscreen.collectAsStateWithLifecycle()
+    val videoAspect by viewModel.videoAspect.collectAsStateWithLifecycle()
+    val chromeVisible by viewModel.chromeVisible.collectAsStateWithLifecycle()
     val contextMenu by viewModel.contextMenu.collectAsStateWithLifecycle()
     val overlayScreen by viewModel.overlayScreen.collectAsStateWithLifecycle()
     val readerArticle by viewModel.readerArticle.collectAsStateWithLifecycle()
@@ -188,6 +202,12 @@ private fun HelixBrowserRoot(viewModel: BrowserViewModel) {
     }
     val isBookmarked = remember(bookmarks, activeTab.url) {
         bookmarks.any { it.url == activeTab.url }
+    }
+    val activeGroup = remember(tabGroups, activeTab.groupId) {
+        tabGroups.firstOrNull { it.id == activeTab.groupId }
+    }
+    val activeGroupTabCount = remember(tabs, activeTab.groupId) {
+        if (activeTab.groupId == null) 0 else tabs.count { it.groupId == activeTab.groupId }
     }
 
     var showMenuSheet by remember { mutableStateOf(false) }
@@ -232,6 +252,50 @@ private fun HelixBrowserRoot(viewModel: BrowserViewModel) {
         }
         onDispose {
             activity?.window?.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        }
+    }
+
+    // Fullscreen video behaves like the YouTube app on every site:
+    // browser chrome and system bars hide (immersive, swipe to peek),
+    // orientation follows the video aspect ratio, the screen stays on,
+    // and exiting restores the previous orientation and bars.
+    var orientationBeforeFullscreen by remember { mutableStateOf<Int?>(null) }
+    LaunchedEffect(fullscreen, videoAspect, activeTab.url) {
+        val window = activity?.window ?: return@LaunchedEffect
+        if (fullscreen) {
+            if (orientationBeforeFullscreen == null) {
+                orientationBeforeFullscreen = activity.requestedOrientation
+            }
+            SafeCall.safeRun("fullscreen-immersive") {
+                val controller = WindowCompat.getInsetsController(window, window.decorView)
+                controller.systemBarsBehavior =
+                    WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                controller.hide(WindowInsetsCompat.Type.systemBars())
+                window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                activity.requestedOrientation = when (
+                    fullscreenOrientationFor(
+                        activeTab.url,
+                        videoAspect?.first ?: 0,
+                        videoAspect?.second ?: 0
+                    )
+                ) {
+                    FullscreenOrientation.LANDSCAPE ->
+                        ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                    FullscreenOrientation.PORTRAIT ->
+                        ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+                    FullscreenOrientation.SENSOR ->
+                        ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR
+                }
+            }
+        } else if (orientationBeforeFullscreen != null) {
+            SafeCall.safeRun("fullscreen-restore") {
+                WindowCompat.getInsetsController(window, window.decorView)
+                    .show(WindowInsetsCompat.Type.systemBars())
+                window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                activity.requestedOrientation = orientationBeforeFullscreen
+                    ?: ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                orientationBeforeFullscreen = null
+            }
         }
     }
 
@@ -376,8 +440,13 @@ private fun HelixBrowserRoot(viewModel: BrowserViewModel) {
         Scaffold(
             snackbarHost = { SnackbarHost(snackbarHostState) },
             topBar = {
-                Column(modifier = Modifier.statusBarsPadding()) {
-                    if (!isBottomBar && overlayScreen == OverlayScreen.NONE) {
+                Column(modifier = if (fullscreen) Modifier else Modifier.statusBarsPadding()) {
+                    AnimatedVisibility(
+                        visible = !isBottomBar && !fullscreen && chromeVisible &&
+                            overlayScreen == OverlayScreen.NONE,
+                        enter = slideInVertically(tween(220)) { -it } + fadeIn(tween(220)),
+                        exit = slideOutVertically(tween(180)) { -it } + fadeOut(tween(180))
+                    ) {
                         HelixBrowserBar(
                             activeTab = activeTab,
                             tabCount = tabs.size,
@@ -399,10 +468,16 @@ private fun HelixBrowserRoot(viewModel: BrowserViewModel) {
                             onOpenShield = { viewModel.setOverlay(OverlayScreen.PRIVACY_SHIELD) },
                             onToggleExtensionPanel = { viewModel.setOverlay(OverlayScreen.EXTENSIONS) },
                             onOpenMenu = { showMenuSheet = true },
-                            onVoiceSearch = { triggerVoiceSearch() }
+                            onVoiceSearch = { triggerVoiceSearch() },
+                            group = activeGroup,
+                            groupTabCount = activeGroupTabCount,
+                            onCycleGroupTab = { viewModel.cycleGroupTab() }
                         )
                     }
-                    AnimatedVisibility(visible = findBarVisible && overlayScreen == OverlayScreen.NONE) {
+                    AnimatedVisibility(
+                        visible = findBarVisible && !fullscreen &&
+                            overlayScreen == OverlayScreen.NONE
+                    ) {
                         FindInPageBar(
                             matchInfo = findMatchInfo,
                             onQueryChanged = { viewModel.performFindInPage(it) },
@@ -414,7 +489,12 @@ private fun HelixBrowserRoot(viewModel: BrowserViewModel) {
                 }
             },
             bottomBar = {
-                if (isBottomBar && overlayScreen == OverlayScreen.NONE) {
+                AnimatedVisibility(
+                    visible = isBottomBar && !fullscreen && chromeVisible &&
+                        overlayScreen == OverlayScreen.NONE,
+                    enter = slideInVertically(tween(220)) { it } + fadeIn(tween(220)),
+                    exit = slideOutVertically(tween(180)) { it } + fadeOut(tween(180))
+                ) {
                     HelixBrowserBar(
                         activeTab = activeTab,
                         tabCount = tabs.size,
@@ -436,7 +516,10 @@ private fun HelixBrowserRoot(viewModel: BrowserViewModel) {
                         onOpenShield = { viewModel.setOverlay(OverlayScreen.PRIVACY_SHIELD) },
                         onToggleExtensionPanel = { viewModel.setOverlay(OverlayScreen.EXTENSIONS) },
                         onOpenMenu = { showMenuSheet = true },
-                        onVoiceSearch = { triggerVoiceSearch() }
+                        onVoiceSearch = { triggerVoiceSearch() },
+                        group = activeGroup,
+                        groupTabCount = activeGroupTabCount,
+                        onCycleGroupTab = { viewModel.cycleGroupTab() }
                     )
                 }
             }
@@ -681,13 +764,13 @@ private fun HelixBrowserRoot(viewModel: BrowserViewModel) {
                 onSharePage = { shareUrl(activeTab.url) },
                 onCopyUrl = copyActiveUrl,
                 onShowQrCode = { viewModel.openQrDialogForActivePage() },
-                onOpenHelixTube = {
-                    viewModel.createNewTab(url = HELIX_TUBE_URL, isPrivate = false, switchTo = true)
+                onOpenYouTube = {
+                    viewModel.createNewTab(url = YOUTUBE_URL, isPrivate = false, switchTo = true)
                 },
-                onCreateHelixTubeShortcut = {
-                    val ok = ShortcutHelper.requestPinHelixTube(context)
+                onCreateYouTubeShortcut = {
+                    val ok = ShortcutHelper.requestPinYouTube(context)
                     viewModel.showToast(
-                        if (ok) "HelixTube shortcut requested, check your home screen"
+                        if (ok) "YouTube shortcut requested, check your home screen"
                         else "This launcher does not support pinned shortcuts"
                     )
                 },
@@ -756,39 +839,6 @@ private fun HelixBrowserRoot(viewModel: BrowserViewModel) {
                 },
                 dismissButton = {
                     TextButton(onClick = { viewModel.resolveWebPermission(false) }) { Text("Deny") }
-                }
-            )
-        }
-
-        var showEngineNotice by remember {
-            mutableStateOf(
-                !context.getSharedPreferences("helix_engine", Context.MODE_PRIVATE)
-                    .getBoolean("gecko_notice_shown", false)
-            )
-        }
-        if (showEngineNotice) {
-            // Mark it shown right away and commit synchronously, so no
-            // dismiss path (back, outside tap, process death) repeats it.
-            LaunchedEffect(Unit) {
-                SafeCall.safeRun("engine-notice-flag") {
-                    context.getSharedPreferences("helix_engine", Context.MODE_PRIVATE)
-                        .edit().putBoolean("gecko_notice_shown", true).commit()
-                }
-            }
-            AlertDialog(
-                onDismissRequest = { showEngineNotice = false },
-                title = { Text("Helix now runs on Firefox engine") },
-                text = {
-                    Text(
-                        "Pages now render with Mozilla GeckoView, private tabs are truly " +
-                            "isolated, and real Firefox add-ons like uBlock Origin work. " +
-                            "Bookmarks, history and settings are kept. Site logins from the " +
-                            "old engine do not carry over, so sign in to your sites once again. " +
-                            "This note shows only once."
-                    )
-                },
-                confirmButton = {
-                    Button(onClick = { showEngineNotice = false }) { Text("Got it") }
                 }
             )
         }
@@ -898,7 +948,11 @@ private fun HelixBrowserRoot(viewModel: BrowserViewModel) {
                                         switchTo = true
                                     )
                                 }
-                                ContextMenuRow("Open in group tab") { showGroupPicker = true }
+                                ContextMenuRow("Open in new tab in group") {
+                                    viewModel.dismissContextMenu()
+                                    viewModel.openLinkInCurrentGroup(menu.linkUri, menu.tabId)
+                                }
+                                ContextMenuRow("Open in another group...") { showGroupPicker = true }
                                 ContextMenuRow("Open in private tab") {
                                     viewModel.dismissContextMenu()
                                     viewModel.createNewTab(
@@ -921,6 +975,10 @@ private fun HelixBrowserRoot(viewModel: BrowserViewModel) {
                                 }
                             }
                             if (menu.srcUri != null) {
+                                ContextMenuRow("Open image in new tab in group") {
+                                    viewModel.dismissContextMenu()
+                                    viewModel.openLinkInCurrentGroup(menu.srcUri, menu.tabId)
+                                }
                                 ContextMenuRow("Open image in new tab") {
                                     viewModel.dismissContextMenu()
                                     viewModel.createNewTab(
@@ -950,13 +1008,13 @@ private fun HelixBrowserRoot(viewModel: BrowserViewModel) {
                             tabGroups.forEach { grp ->
                                 ContextMenuRow(grp.name) {
                                     viewModel.dismissContextMenu()
-                                    menu.linkUri?.let { viewModel.openLinkInGroup(it, grp.id) }
+                                    menu.linkUri?.let { viewModel.openLinkInGroup(it, grp.id, menu.tabId) }
                                 }
                             }
                             ContextMenuRow("New group with this tab") {
                                 viewModel.dismissContextMenu()
                                 menu.linkUri?.let {
-                                    viewModel.createGroupAndOpenLink("Group", TabGroupColor.CYAN, it)
+                                    viewModel.createGroupAndOpenLink("Group", TabGroupColor.CYAN, it, menu.tabId)
                                 }
                             }
                             ContextMenuRow("Back") { showGroupPicker = false }
