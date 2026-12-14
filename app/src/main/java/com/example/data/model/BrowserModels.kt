@@ -324,6 +324,115 @@ fun fullscreenOrientationFor(
 }
 
 /**
+ * Fullscreen state machine. One source of truth so orientation, immersive
+ * bars and browser chrome can never disagree with the page.
+ *
+ * Rules (round 4, after a stuck-landscape bug):
+ * - Only the Gecko delegate can enter fullscreen, and only for the active
+ *   tab. A fullscreen event from a background tab is ignored.
+ * - Aspect reports from the helper script are stored only. They never
+ *   enter fullscreen and never rotate the screen by themselves; the
+ *   stored aspect is applied only while truly in fullscreen.
+ * - Every exit path (delegate false, back button, script exit report,
+ *   tab switch, page load in the fullscreen tab, app background, PiP)
+ *   ends fullscreen and clears the aspect. Exiting twice is a no-op.
+ * Pure logic, unit tested.
+ */
+data class FullscreenState(
+    val isFullscreen: Boolean = false,
+    val tabId: String? = null,
+    val aspectWidth: Int = 0,
+    val aspectHeight: Int = 0
+) {
+    val aspect: Pair<Int, Int>?
+        get() = if (aspectWidth > 0 && aspectHeight > 0) {
+            aspectWidth to aspectHeight
+        } else {
+            null
+        }
+}
+
+sealed interface FullscreenEvent {
+    /** Gecko ContentDelegate.onFullScreen, the only entry point. */
+    data class DelegateChanged(
+        val tabId: String,
+        val fullScreen: Boolean,
+        val activeTabId: String
+    ) : FullscreenEvent
+
+    /** Helper script reported a video size. Store only, never rotate. */
+    data class AspectReported(val width: Int, val height: Int) : FullscreenEvent
+
+    /** Helper script saw fullscreenchange with no element. Safety exit. */
+    data object ScriptReportedExit : FullscreenEvent
+
+    /** Back button or any explicit exit request. */
+    data object ExitRequested : FullscreenEvent
+
+    /** User switched tabs; fullscreen belongs to the old tab. */
+    data class TabSwitched(val activeTabId: String) : FullscreenEvent
+
+    /** A page started loading; fullscreen does not survive navigation. */
+    data class PageStarted(val tabId: String) : FullscreenEvent
+
+    /** App went to background or into picture in picture. */
+    data object AppBackgrounded : FullscreenEvent
+}
+
+fun reduceFullscreen(
+    state: FullscreenState,
+    event: FullscreenEvent
+): FullscreenState = when (event) {
+    is FullscreenEvent.DelegateChanged -> when {
+        event.fullScreen && event.tabId == event.activeTabId ->
+            state.copy(isFullscreen = true, tabId = event.tabId)
+        event.fullScreen -> state // background tab cannot take the screen
+        else -> FullscreenState() // delegate exit always wins
+    }
+    is FullscreenEvent.AspectReported ->
+        if (event.width > 0 && event.height > 0) {
+            state.copy(aspectWidth = event.width, aspectHeight = event.height)
+        } else {
+            state
+        }
+    is FullscreenEvent.ScriptReportedExit ->
+        if (state.isFullscreen) FullscreenState() else state
+    is FullscreenEvent.ExitRequested ->
+        if (state.isFullscreen) FullscreenState() else state
+    is FullscreenEvent.TabSwitched ->
+        if (state.isFullscreen && state.tabId != event.activeTabId) {
+            FullscreenState()
+        } else if (!state.isFullscreen) {
+            state.copy(aspectWidth = 0, aspectHeight = 0)
+        } else {
+            state
+        }
+    is FullscreenEvent.PageStarted ->
+        if (state.isFullscreen && state.tabId == event.tabId) {
+            FullscreenState()
+        } else {
+            state
+        }
+    is FullscreenEvent.AppBackgrounded ->
+        if (state.isFullscreen) FullscreenState() else state
+}
+
+/**
+ * Orientation to lock while in fullscreen, or null when not in
+ * fullscreen. Null means: restore the default orientation and bars.
+ * Aspect alone, outside fullscreen, always returns null.
+ */
+fun fullscreenOrientationToApply(
+    state: FullscreenState,
+    url: String?
+): FullscreenOrientation? =
+    if (!state.isFullscreen) {
+        null
+    } else {
+        fullscreenOrientationFor(url, state.aspectWidth, state.aspectHeight)
+    }
+
+/**
  * Chrome-style "open in new tab in group" plan. When the source tab is
  * already in a group, the new tab joins that same group. When it is not,
  * a new group is created and both the source tab and the new tab join it,
