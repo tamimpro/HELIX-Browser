@@ -143,6 +143,89 @@ class HelixCoreUnitTest {
     }
 
     @Test
+    fun fullscreenStateMachineNeverSticks() {
+        val m = com.example.data.model.FullscreenEvent.DelegateChanged(
+            tabId = "tab1", fullScreen = true, activeTabId = "tab1"
+        )
+        val reduce = com.example.data.model::reduceFullscreen
+        val empty = com.example.data.model.FullscreenState()
+
+        // Aspect outside fullscreen: stored only, no rotation applied.
+        val aspectOnly = reduce(
+            empty,
+            com.example.data.model.FullscreenEvent.AspectReported(1920, 1080)
+        )
+        assertFalse(aspectOnly.isFullscreen)
+        assertEquals(
+            null,
+            com.example.data.model.fullscreenOrientationToApply(
+                aspectOnly, "https://m.youtube.com/watch?v=abc"
+            )
+        )
+
+        // Background tab cannot enter fullscreen.
+        val background = reduce(
+            empty,
+            com.example.data.model.FullscreenEvent.DelegateChanged(
+                tabId = "tab2", fullScreen = true, activeTabId = "tab1"
+            )
+        )
+        assertFalse(background.isFullscreen)
+
+        // Delegate entry for the active tab, aspect then applies.
+        var state = reduce(aspectOnly, m)
+        assertTrue(state.isFullscreen)
+        assertEquals(
+            com.example.data.model.FullscreenOrientation.LANDSCAPE,
+            com.example.data.model.fullscreenOrientationToApply(
+                state, "https://m.youtube.com/watch?v=abc"
+            )
+        )
+
+        // Every exit path ends fullscreen and is idempotent.
+        val exits = listOf(
+            com.example.data.model.FullscreenEvent.DelegateChanged(
+                tabId = "tab1", fullScreen = false, activeTabId = "tab1"
+            ),
+            com.example.data.model.FullscreenEvent.ExitRequested,
+            com.example.data.model.FullscreenEvent.ScriptReportedExit,
+            com.example.data.model.FullscreenEvent.TabSwitched("tab2"),
+            com.example.data.model.FullscreenEvent.PageStarted("tab1"),
+            com.example.data.model.FullscreenEvent.AppBackgrounded
+        )
+        for (exit in exits) {
+            val exited = reduce(state, exit)
+            assertFalse(exited.isFullscreen)
+            assertEquals(null, exited.tabId)
+            assertEquals(
+                null,
+                com.example.data.model.fullscreenOrientationToApply(
+                    exited, "https://m.youtube.com/watch?v=abc"
+                )
+            )
+            assertEquals(exited, reduce(exited, exit))
+        }
+
+        // Page load in another tab does not end fullscreen.
+        assertTrue(
+            reduce(
+                state,
+                com.example.data.model.FullscreenEvent.PageStarted("tab2")
+            ).isFullscreen
+        )
+        // Tab switch clears a stale aspect outside fullscreen.
+        assertEquals(
+            null,
+            reduce(
+                aspectOnly,
+                com.example.data.model.FullscreenEvent.TabSwitched("tab2")
+            ).aspect
+        )
+        state = reduce(state, com.example.data.model.FullscreenEvent.ExitRequested)
+        assertFalse(state.isFullscreen)
+    }
+
+    @Test
     fun groupOpenPlanMatchesChrome() {
         // Source already grouped: new tab joins the same group.
         val grouped = com.example.data.model.planOpenInCurrentGroup(
