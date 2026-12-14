@@ -467,3 +467,100 @@ fun planOpenInCurrentGroup(
         assignSourceToGroup = true
     )
 }
+
+/**
+ * How a tab came to be opened. This decides omnibox focus, like Chrome:
+ * a link opened in a new tab or group tab loads quietly and never pops
+ * the address bar or keyboard up. Only an explicit New Tab action that
+ * lands on the blank homepage may focus search, and an explicit tap on
+ * the address bar always can.
+ */
+enum class TabOpenSource {
+    /** Long-press link/image, target=_blank, window.open, group open. */
+    LINK,
+
+    /** The user pressed a New Tab / New Private Tab button. */
+    EXPLICIT_NEW_TAB,
+
+    /** Duplicate, reopen, translate, add-on pages, shortcuts, intents. */
+    OTHER
+}
+
+/** True only for an explicit New Tab landing on the blank homepage. */
+fun shouldFocusOmniboxOnOpen(source: TabOpenSource, urlBlank: Boolean): Boolean =
+    source == TabOpenSource.EXPLICIT_NEW_TAB && urlBlank
+
+/**
+ * One omnibox focus instruction for one tab. Sequence makes every event
+ * distinct so the bar can react to each one exactly once. A focus=false
+ * event is an active instruction to clear focus and keep the keyboard
+ * down, not merely the absence of a request.
+ */
+data class OmniboxFocusEvent(
+    val tabId: String,
+    val focus: Boolean,
+    val sequence: Long
+)
+
+/** Selection range that selects the whole text, Chrome omnibox style. */
+fun selectAllRange(textLength: Int): Pair<Int, Int> =
+    0 to textLength.coerceAtLeast(0)
+
+/**
+ * The tap that focuses the omnibox also tries to place the cursor where
+ * the finger landed. When that tap arrives as a selection-only change
+ * right after focus gain, keep the select-all instead. Real typing
+ * (text changed) always wins.
+ */
+fun shouldKeepSelectAll(
+    justFocused: Boolean,
+    previousText: String,
+    newText: String
+): Boolean = justFocused && previousText == newText
+
+/**
+ * One decorated section of the tab switcher: a Chrome-style tab group
+ * with its member tabs, or the ungrouped remainder (group = null).
+ */
+data class TabGroupSection(
+    val group: TabGroup?,
+    val tabs: List<BrowserTab>,
+    val containsActiveTab: Boolean
+)
+
+/**
+ * Group tabs into switcher sections. Groups keep their stored order,
+ * empty groups are dropped, tabs whose group no longer exists fall
+ * back to ungrouped, and ungrouped tabs always come last.
+ */
+fun groupTabSections(
+    tabs: List<BrowserTab>,
+    groups: List<TabGroup>,
+    activeTabId: String
+): List<TabGroupSection> {
+    val knownIds = groups.map { it.id }.toSet()
+    val sections = mutableListOf<TabGroupSection>()
+    groups.forEach { group ->
+        val members = tabs.filter { it.groupId == group.id }
+        if (members.isNotEmpty()) {
+            sections += TabGroupSection(
+                group = group,
+                tabs = members,
+                containsActiveTab = members.any { it.id == activeTabId }
+            )
+        }
+    }
+    val ungrouped = tabs.filter { it.groupId == null || it.groupId !in knownIds }
+    if (ungrouped.isNotEmpty()) {
+        sections += TabGroupSection(
+            group = null,
+            tabs = ungrouped,
+            containsActiveTab = ungrouped.any { it.id == activeTabId }
+        )
+    }
+    return sections
+}
+
+/** Tabs actually shown for a section; collapsed groups hide members. */
+fun visibleTabsInSection(section: TabGroupSection): List<BrowserTab> =
+    if (section.group?.isCollapsed == true) emptyList() else section.tabs
