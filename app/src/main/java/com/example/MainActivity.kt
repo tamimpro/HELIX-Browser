@@ -71,7 +71,7 @@ import com.example.core.ShortcutHelper
 import com.example.data.model.BrowserTab
 import com.example.data.model.YOUTUBE_URL
 import com.example.data.model.FullscreenOrientation
-import com.example.data.model.fullscreenOrientationFor
+import com.example.data.model.fullscreenOrientationToApply
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -117,13 +117,16 @@ class MainActivity : ComponentActivity() {
 
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
-        // Fullscreen video shrinks into picture in picture instead of stopping.
-        if (viewModel.fullscreen.value &&
+        // Fullscreen video shrinks into picture in picture instead of
+        // stopping. Fullscreen state ends here: orientation and bars are
+        // restored, and expanding PiP returns to a normal portrait page
+        // instead of a stuck landscape one. The video keeps playing.
+        if (viewModel.fullscreenState.value.isFullscreen &&
             android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O
         ) {
-            SafeCall.safeRun("enter-pip") {
-                val aspect = viewModel.videoAspect.value
-                val ratio = if (aspect != null && aspect.first > 0 && aspect.second > 0) {
+            val aspect = viewModel.fullscreenState.value.aspect
+            val entered = SafeCall.safeRun("enter-pip") {
+                val ratio = if (aspect != null) {
                     android.util.Rational(aspect.first, aspect.second)
                 } else {
                     android.util.Rational(16, 9)
@@ -133,6 +136,32 @@ class MainActivity : ComponentActivity() {
                         .setAspectRatio(ratio)
                         .build()
                 )
+            }
+            if (entered) viewModel.onAppBackgrounded()
+        }
+    }
+
+    override fun onPause() {
+        super.onPause()
+        // Backgrounding ends fullscreen (PiP is handled above and keeps
+        // playing). This covers Home, recents, calls and app switches.
+        if (!isInPictureInPictureMode) {
+            viewModel.onAppBackgrounded()
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        // Safety reset: inconsistent fullscreen state ends, and when not
+        // in fullscreen the default orientation and bars are restored
+        // unconditionally, whatever path got us here.
+        viewModel.safetyResetFullscreen()
+        if (!viewModel.fullscreenState.value.isFullscreen) {
+            SafeCall.safeRun("resume-restore-orientation") {
+                requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                WindowCompat.getInsetsController(window, window.decorView)
+                    .show(WindowInsetsCompat.Type.systemBars())
+                window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             }
         }
     }
@@ -172,8 +201,9 @@ private fun HelixBrowserRoot(viewModel: BrowserViewModel) {
     val addOns by viewModel.addOns.collectAsStateWithLifecycle()
     val addOnsLoading by viewModel.addOnsLoading.collectAsStateWithLifecycle()
     val pendingPrompt by viewModel.pendingPrompt.collectAsStateWithLifecycle()
-    val fullscreen by viewModel.fullscreen.collectAsStateWithLifecycle()
-    val videoAspect by viewModel.videoAspect.collectAsStateWithLifecycle()
+    val fullscreenState by viewModel.fullscreenState.collectAsStateWithLifecycle()
+    val fullscreen = fullscreenState.isFullscreen &&
+        fullscreenState.tabId == activeTabId
     val chromeVisible by viewModel.chromeVisible.collectAsStateWithLifecycle()
     val contextMenu by viewModel.contextMenu.collectAsStateWithLifecycle()
     val overlayScreen by viewModel.overlayScreen.collectAsStateWithLifecycle()
@@ -255,30 +285,30 @@ private fun HelixBrowserRoot(viewModel: BrowserViewModel) {
         }
     }
 
-    // Fullscreen video behaves like the YouTube app on every site:
-    // browser chrome and system bars hide (immersive, swipe to peek),
-    // orientation follows the video aspect ratio, the screen stays on,
-    // and exiting restores the previous orientation and bars.
-    var orientationBeforeFullscreen by remember { mutableStateOf<Int?>(null) }
-    LaunchedEffect(fullscreen, videoAspect, activeTab.url) {
+    // Fullscreen video behaves like the YouTube app on every site, and
+    // ONLY while truly in fullscreen: chrome and system bars hide
+    // (immersive, swipe to peek), orientation locks by video aspect,
+    // the screen stays on. In every other state the default orientation
+    // and bars are restored unconditionally and idempotently. There is
+    // no remembered "previous orientation" to lose, which is how the
+    // app previously got stuck in landscape outside fullscreen.
+    var wasFullscreen by remember { mutableStateOf(false) }
+    LaunchedEffect(fullscreenState, activeTab.id, activeTab.url) {
         val window = activity?.window ?: return@LaunchedEffect
-        if (fullscreen) {
-            if (orientationBeforeFullscreen == null) {
-                orientationBeforeFullscreen = activity.requestedOrientation
-            }
+        val orientation = if (fullscreenState.tabId == activeTab.id) {
+            fullscreenOrientationToApply(fullscreenState, activeTab.url)
+        } else {
+            null
+        }
+        if (orientation != null) {
+            wasFullscreen = true
             SafeCall.safeRun("fullscreen-immersive") {
                 val controller = WindowCompat.getInsetsController(window, window.decorView)
                 controller.systemBarsBehavior =
                     WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
                 controller.hide(WindowInsetsCompat.Type.systemBars())
                 window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-                activity.requestedOrientation = when (
-                    fullscreenOrientationFor(
-                        activeTab.url,
-                        videoAspect?.first ?: 0,
-                        videoAspect?.second ?: 0
-                    )
-                ) {
+                activity.requestedOrientation = when (orientation) {
                     FullscreenOrientation.LANDSCAPE ->
                         ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
                     FullscreenOrientation.PORTRAIT ->
@@ -287,14 +317,30 @@ private fun HelixBrowserRoot(viewModel: BrowserViewModel) {
                         ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR
                 }
             }
-        } else if (orientationBeforeFullscreen != null) {
+        } else {
             SafeCall.safeRun("fullscreen-restore") {
                 WindowCompat.getInsetsController(window, window.decorView)
                     .show(WindowInsetsCompat.Type.systemBars())
                 window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-                activity.requestedOrientation = orientationBeforeFullscreen
-                    ?: ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
-                orientationBeforeFullscreen = null
+                // Snap back to portrait on exit, like the YouTube app, so
+                // the watch page is never left stretched in landscape.
+                // Then release to the default sensor orientation so the
+                // user can still rotate deliberately afterwards.
+                activity.requestedOrientation = if (wasFullscreen) {
+                    ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+                } else {
+                    ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                }
+            }
+            if (wasFullscreen) {
+                wasFullscreen = false
+                delay(700)
+                if (!viewModel.fullscreenState.value.isFullscreen) {
+                    SafeCall.safeRun("fullscreen-restore-release") {
+                        activity.requestedOrientation =
+                            ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                    }
+                }
             }
         }
     }
