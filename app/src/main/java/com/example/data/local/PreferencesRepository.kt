@@ -14,6 +14,7 @@ import androidx.datastore.preferences.preferencesDataStore
 import com.example.data.model.AccentPalette
 import com.example.data.model.BrowserSettings
 import com.example.data.model.DohProvider
+import com.example.data.model.PrivacyLevel
 import com.example.data.model.SearchEnginePreset
 import com.example.data.model.StartupBehavior
 import com.example.data.model.ThemeMode
@@ -60,6 +61,8 @@ class PreferencesRepository(private val context: Context) {
         val BLOCK_POPUPS = booleanPreferencesKey("block_popups")
         val BLOCK_WEBRTC_AUTO = booleanPreferencesKey("block_webrtc_auto")
         val FINGERPRINTING_HARDENING = booleanPreferencesKey("fingerprinting_hardening")
+        val PRIVACY_LEVEL = stringPreferencesKey("privacy_level")
+        val ROUND2_DEFAULTS_APPLIED = booleanPreferencesKey("round2_defaults_applied")
         val SECURE_DNS_LABEL = stringPreferencesKey("secure_dns_label")
         val DOH_PROVIDER = stringPreferencesKey("doh_provider")
         val DOH_CUSTOM_URL = stringPreferencesKey("doh_custom_url")
@@ -88,8 +91,8 @@ class PreferencesRepository(private val context: Context) {
             wallpaperBlurDp = prefs[Keys.WALLPAPER_BLUR_DP] ?: 0f,
             cardOpacity = prefs[Keys.CARD_OPACITY] ?: 0.78f,
             animatedStarfield = prefs[Keys.ANIMATED_STARFIELD] ?: false,
-            searchEngine = prefs[Keys.SEARCH_ENGINE]?.let { runCatching { SearchEnginePreset.valueOf(it) }.getOrNull() } ?: SearchEnginePreset.DUCKDUCKGO,
-            customSearchUrl = prefs[Keys.CUSTOM_SEARCH_URL] ?: "https://duckduckgo.com/?q=%s",
+            searchEngine = prefs[Keys.SEARCH_ENGINE]?.let { runCatching { SearchEnginePreset.valueOf(it) }.getOrNull() } ?: SearchEnginePreset.GOOGLE,
+            customSearchUrl = prefs[Keys.CUSTOM_SEARCH_URL] ?: "https://www.google.com/search?q=%s",
             startupBehavior = prefs[Keys.STARTUP_BEHAVIOR]?.let { runCatching { StartupBehavior.valueOf(it) }.getOrNull() } ?: StartupBehavior.RESTORE_SESSION,
             defaultDesktopMode = prefs[Keys.DEFAULT_DESKTOP_MODE] ?: false,
             textScalePercent = prefs[Keys.TEXT_SCALE_PERCENT] ?: 100,
@@ -102,7 +105,8 @@ class PreferencesRepository(private val context: Context) {
             blockThirdPartyCookies = prefs[Keys.BLOCK_THIRD_PARTY_COOKIES] ?: true,
             blockPopups = prefs[Keys.BLOCK_POPUPS] ?: true,
             blockWebRtcMediaAuto = prefs[Keys.BLOCK_WEBRTC_AUTO] ?: false,
-            fingerprintingHardening = prefs[Keys.FINGERPRINTING_HARDENING] ?: true,
+            fingerprintingHardening = prefs[Keys.FINGERPRINTING_HARDENING] ?: false,
+            privacyLevel = prefs[Keys.PRIVACY_LEVEL]?.let { runCatching { PrivacyLevel.valueOf(it) }.getOrNull() } ?: PrivacyLevel.BALANCED,
             secureDnsLabel = prefs[Keys.SECURE_DNS_LABEL] ?: "Cloudflare (1.1.1.1)",
             dohProvider = prefs[Keys.DOH_PROVIDER]?.let { runCatching { DohProvider.valueOf(it) }.getOrNull() } ?: DohProvider.CLOUDFLARE,
             dohCustomUrl = prefs[Keys.DOH_CUSTOM_URL] ?: "",
@@ -153,6 +157,7 @@ class PreferencesRepository(private val context: Context) {
             prefs[Keys.BLOCK_POPUPS] = s.blockPopups
             prefs[Keys.BLOCK_WEBRTC_AUTO] = s.blockWebRtcMediaAuto
             prefs[Keys.FINGERPRINTING_HARDENING] = s.fingerprintingHardening
+            prefs[Keys.PRIVACY_LEVEL] = s.privacyLevel.name
             prefs[Keys.SECURE_DNS_LABEL] = s.secureDnsLabel
             prefs[Keys.DOH_PROVIDER] = s.dohProvider.name
             prefs[Keys.DOH_CUSTOM_URL] = s.dohCustomUrl
@@ -166,6 +171,23 @@ class PreferencesRepository(private val context: Context) {
             prefs[Keys.KEEP_PANEL_ALIVE] = s.keepPanelAliveAcrossTabs
             prefs[Keys.SHOW_RECENT_HOME] = s.showRecentOnHomepage
             prefs[Keys.SHOW_BOOKMARKS_HOME] = s.showBookmarksOnHomepage
+        }
+    }
+
+    /**
+     * One-time move to the new defaults the user asked for: Google search
+     * and Balanced privacy. Runs once; later choices are never overridden.
+     */
+    suspend fun applyRound2DefaultsOnce() {
+        runCatching {
+            context.helixDataStore.edit { prefs ->
+                if (prefs[Keys.ROUND2_DEFAULTS_APPLIED] != true) {
+                    prefs[Keys.SEARCH_ENGINE] = SearchEnginePreset.GOOGLE.name
+                    prefs[Keys.PRIVACY_LEVEL] = PrivacyLevel.BALANCED.name
+                    prefs[Keys.FINGERPRINTING_HARDENING] = false
+                    prefs[Keys.ROUND2_DEFAULTS_APPLIED] = true
+                }
+            }
         }
     }
 
@@ -200,6 +222,7 @@ class PreferencesRepository(private val context: Context) {
             put("blockThirdPartyCookies", s.blockThirdPartyCookies)
             put("blockPopups", s.blockPopups)
             put("fingerprintingHardening", s.fingerprintingHardening)
+            put("privacyLevel", s.privacyLevel.name)
             put("javascriptEnabled", s.javascriptEnabled)
             put("dohProvider", s.dohProvider.name)
             put("dohCustomUrl", s.dohCustomUrl)
@@ -235,6 +258,7 @@ class PreferencesRepository(private val context: Context) {
             blockThirdPartyCookies = obj.optBoolean("blockThirdPartyCookies", base.blockThirdPartyCookies),
             blockPopups = obj.optBoolean("blockPopups", base.blockPopups),
             fingerprintingHardening = obj.optBoolean("fingerprintingHardening", base.fingerprintingHardening),
+            privacyLevel = obj.optString("privacyLevel").let { runCatching { PrivacyLevel.valueOf(it) }.getOrNull() } ?: base.privacyLevel,
             javascriptEnabled = obj.optBoolean("javascriptEnabled", base.javascriptEnabled),
             dohProvider = obj.optString("dohProvider").let { runCatching { DohProvider.valueOf(it) }.getOrNull() } ?: base.dohProvider,
             dohCustomUrl = obj.optString("dohCustomUrl", base.dohCustomUrl),
