@@ -35,7 +35,7 @@ object CrashGuard {
             if (now - lastCrashAt < LOOP_WINDOW_MS) {
                 // Crashing again right after a restart: stop looping and let
                 // the system handler deal with it.
-                Log.e(TAG, "Crash loop detected, delegating to system handler", error)
+                runCatching { Log.e(TAG, "Crash loop detected, delegating to system handler", error) }
                 if (previous != null) {
                     previous.uncaughtException(thread, error)
                 } else {
@@ -43,7 +43,7 @@ object CrashGuard {
                 }
                 return@setDefaultUncaughtExceptionHandler
             }
-            Log.e(TAG, "Uncaught crash, restarting with report", error)
+            runCatching { Log.e(TAG, "Uncaught crash, restarting with report", error) }
             val restarted = SafeCall.safeRun("crash-restart") {
                 val intent = Intent(appContext, MainActivity::class.java).apply {
                     addFlags(

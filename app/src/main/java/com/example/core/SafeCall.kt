@@ -23,7 +23,7 @@ object SafeCall {
             block()
             true
         } catch (t: Throwable) {
-            Log.w(TAG, "$tag failed safely: ${t.javaClass.simpleName}: ${t.message}")
+            runCatching { Log.w(TAG, "$tag failed safely: ${t.javaClass.simpleName}: ${t.message}") }
             false
         }
     }
@@ -33,7 +33,7 @@ object SafeCall {
         return try {
             block()
         } catch (t: Throwable) {
-            Log.w(TAG, "$tag failed safely: ${t.javaClass.simpleName}: ${t.message}")
+            runCatching { Log.w(TAG, "$tag failed safely: ${t.javaClass.simpleName}: ${t.message}") }
             fallback
         }
     }
