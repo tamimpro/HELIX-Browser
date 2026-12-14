@@ -22,7 +22,10 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
@@ -30,6 +33,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.size
@@ -53,6 +57,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.key
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -61,7 +66,10 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.browser.BrowserViewModel
 import com.example.core.CrashGuard
 import com.example.core.SafeCall
+import com.example.core.ShortcutHelper
 import com.example.data.model.BrowserTab
+import com.example.data.model.HELIX_TUBE_URL
+import com.example.data.model.TabGroupColor
 import com.example.ui.components.HelixMark
 import com.example.ui.components.PlayfulEmptyState
 import com.example.data.model.OverlayScreen
@@ -92,11 +100,28 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        ShortcutHelper.publishDynamicShortcuts(this)
 
         handleIncomingIntent(intent)
 
         setContent {
             HelixBrowserRoot(viewModel = viewModel)
+        }
+    }
+
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        // Fullscreen video shrinks into picture in picture instead of stopping.
+        if (viewModel.fullscreen.value &&
+            android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O
+        ) {
+            SafeCall.safeRun("enter-pip") {
+                enterPictureInPictureMode(
+                    android.app.PictureInPictureParams.Builder()
+                        .setAspectRatio(android.util.Rational(16, 9))
+                        .build()
+                )
+            }
         }
     }
 
@@ -144,6 +169,7 @@ private fun HelixBrowserRoot(viewModel: BrowserViewModel) {
     val qrDialogUrl by viewModel.qrDialogUrl.collectAsStateWithLifecycle()
     val pendingPermission by viewModel.pendingPermission.collectAsStateWithLifecycle()
     val toastMessage by viewModel.toastMessage.collectAsStateWithLifecycle()
+    val tabThumbnails by viewModel.tabThumbnails.collectAsStateWithLifecycle()
 
     val systemReducedMotion = remember(context) {
         runCatching {
@@ -415,10 +441,25 @@ private fun HelixBrowserRoot(viewModel: BrowserViewModel) {
                 }
             }
         ) { innerPadding ->
+            val tabEnterScale = remember { Animatable(1f) }
+            val tabEnterAlpha = remember { Animatable(1f) }
+            LaunchedEffect(activeTab.id) {
+                if (effectiveAnimations) {
+                    tabEnterScale.snapTo(0.97f)
+                    tabEnterAlpha.snapTo(0.55f)
+                    launch { tabEnterScale.animateTo(1f, tween(260)) }
+                    launch { tabEnterAlpha.animateTo(1f, tween(220)) }
+                }
+            }
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(innerPadding)
+                    .graphicsLayer {
+                        scaleX = tabEnterScale.value
+                        scaleY = tabEnterScale.value
+                        alpha = tabEnterAlpha.value
+                    }
             ) {
                 if (activeTab.isHomepage) {
                     CosmicHomepageScreen(
@@ -507,10 +548,13 @@ private fun HelixBrowserRoot(viewModel: BrowserViewModel) {
         }
 
         // Full-screen Overlay Navigation with smooth fade transitions respecting reduced motion
-        val animDuration = if (effectiveAnimations) 160 else 0
+        val animDuration = if (effectiveAnimations) 240 else 0
         AnimatedContent(
             targetState = overlayScreen,
-            transitionSpec = { fadeIn(tween(animDuration)) togetherWith fadeOut(tween(animDuration)) },
+            transitionSpec = {
+                (slideInVertically(tween(animDuration)) { it / 6 } + fadeIn(tween(animDuration)))
+                    .togetherWith(slideOutVertically(tween(animDuration)) { it / 6 } + fadeOut(tween(animDuration)))
+            },
             label = "overlay_screens"
         ) { target ->
             when (target) {
@@ -520,6 +564,8 @@ private fun HelixBrowserRoot(viewModel: BrowserViewModel) {
                     activeTabId = activeTab.id,
                     tabGroups = tabGroups,
                     recentlyClosed = recentlyClosed,
+                    thumbnails = tabThumbnails,
+                    animationsEnabled = effectiveAnimations,
                     onSelectTab = { viewModel.selectTab(it) },
                     onCloseTab = { viewModel.closeTab(it) },
                     onDuplicateTab = { viewModel.duplicateTab(it) },
@@ -635,6 +681,27 @@ private fun HelixBrowserRoot(viewModel: BrowserViewModel) {
                 onSharePage = { shareUrl(activeTab.url) },
                 onCopyUrl = copyActiveUrl,
                 onShowQrCode = { viewModel.openQrDialogForActivePage() },
+                onOpenHelixTube = {
+                    viewModel.createNewTab(url = HELIX_TUBE_URL, isPrivate = false, switchTo = true)
+                },
+                onCreateHelixTubeShortcut = {
+                    val ok = ShortcutHelper.requestPinHelixTube(context)
+                    viewModel.showToast(
+                        if (ok) "HelixTube shortcut requested, check your home screen"
+                        else "This launcher does not support pinned shortcuts"
+                    )
+                },
+                onAddToHomeScreen = {
+                    if (activeTab.isHomepage) {
+                        viewModel.showToast("Open a site first, then add it to home screen")
+                    } else {
+                        val ok = ShortcutHelper.requestPinSite(context, activeTab.title, activeTab.url)
+                        viewModel.showToast(
+                            if (ok) "Shortcut requested, check your home screen"
+                            else "This launcher does not support pinned shortcuts"
+                        )
+                    }
+                },
                 onOpenOverlay = { viewModel.setOverlay(it) }
             )
         }
@@ -700,6 +767,14 @@ private fun HelixBrowserRoot(viewModel: BrowserViewModel) {
             )
         }
         if (showEngineNotice) {
+            // Mark it shown right away and commit synchronously, so no
+            // dismiss path (back, outside tap, process death) repeats it.
+            LaunchedEffect(Unit) {
+                SafeCall.safeRun("engine-notice-flag") {
+                    context.getSharedPreferences("helix_engine", Context.MODE_PRIVATE)
+                        .edit().putBoolean("gecko_notice_shown", true).commit()
+                }
+            }
             AlertDialog(
                 onDismissRequest = { showEngineNotice = false },
                 title = { Text("Helix now runs on Firefox engine") },
@@ -708,15 +783,12 @@ private fun HelixBrowserRoot(viewModel: BrowserViewModel) {
                         "Pages now render with Mozilla GeckoView, private tabs are truly " +
                             "isolated, and real Firefox add-ons like uBlock Origin work. " +
                             "Bookmarks, history and settings are kept. Site logins from the " +
-                            "old engine do not carry over, so sign in to your sites once again."
+                            "old engine do not carry over, so sign in to your sites once again. " +
+                            "This note shows only once."
                     )
                 },
                 confirmButton = {
-                    Button(onClick = {
-                        context.getSharedPreferences("helix_engine", Context.MODE_PRIVATE)
-                            .edit().putBoolean("gecko_notice_shown", true).apply()
-                        showEngineNotice = false
-                    }) { Text("Got it") }
+                    Button(onClick = { showEngineNotice = false }) { Text("Got it") }
                 }
             )
         }
@@ -791,46 +863,103 @@ private fun HelixBrowserRoot(viewModel: BrowserViewModel) {
         }
 
         contextMenu?.let { menu ->
+            var showGroupPicker by remember(menu) { mutableStateOf(false) }
+            val copyText: (String, String) -> Unit = { label, value ->
+                SafeCall.safeRun("copy-link") {
+                    val cb = context.getSystemService(
+                        Context.CLIPBOARD_SERVICE
+                    ) as ClipboardManager
+                    cb.setPrimaryClip(ClipData.newPlainText(label, value))
+                    viewModel.showToast("Link copied")
+                }
+            }
             AlertDialog(
                 onDismissRequest = { viewModel.dismissContextMenu() },
-                title = { Text(menu.linkText?.takeIf { it.isNotBlank() } ?: "Link") },
+                title = {
+                    Column {
+                        Text(menu.linkText?.takeIf { it.isNotBlank() } ?: "Link options")
+                        Text(
+                            text = menu.linkUri ?: menu.srcUri.orEmpty(),
+                            style = androidx.compose.material3.MaterialTheme.typography.labelSmall,
+                            color = androidx.compose.material3.MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 2
+                        )
+                    }
+                },
                 text = {
                     Column {
-                        val target = menu.linkUri ?: menu.srcUri.orEmpty()
-                        Text(target)
-                        if (menu.linkUri != null) {
-                            TextButton(onClick = {
-                                viewModel.dismissContextMenu()
-                                viewModel.createNewTab(
-                                    url = menu.linkUri,
-                                    isPrivate = activeTab.isPrivate,
-                                    switchTo = true
-                                )
-                            }) { Text("Open in new tab") }
-                            TextButton(onClick = {
-                                viewModel.dismissContextMenu()
-                                SafeCall.safeRun("copy-link") {
-                                    val cb = context.getSystemService(
-                                        Context.CLIPBOARD_SERVICE
-                                    ) as ClipboardManager
-                                    cb.setPrimaryClip(ClipData.newPlainText("URL", menu.linkUri))
-                                    viewModel.showToast("Link copied")
+                        if (!showGroupPicker) {
+                            if (menu.linkUri != null) {
+                                ContextMenuRow("Open in new tab") {
+                                    viewModel.dismissContextMenu()
+                                    viewModel.createNewTab(
+                                        url = menu.linkUri,
+                                        isPrivate = activeTab.isPrivate,
+                                        switchTo = true
+                                    )
                                 }
-                            }) { Text("Copy link") }
-                            TextButton(onClick = {
+                                ContextMenuRow("Open in group tab") { showGroupPicker = true }
+                                ContextMenuRow("Open in private tab") {
+                                    viewModel.dismissContextMenu()
+                                    viewModel.createNewTab(
+                                        url = menu.linkUri,
+                                        isPrivate = true,
+                                        switchTo = true
+                                    )
+                                }
+                                ContextMenuRow("Copy link") {
+                                    viewModel.dismissContextMenu()
+                                    copyText("URL", menu.linkUri)
+                                }
+                                ContextMenuRow("Share link") {
+                                    viewModel.dismissContextMenu()
+                                    shareUrl(menu.linkUri)
+                                }
+                                ContextMenuRow("Download link") {
+                                    viewModel.dismissContextMenu()
+                                    viewModel.downloadLink(menu.linkUri)
+                                }
+                            }
+                            if (menu.srcUri != null) {
+                                ContextMenuRow("Open image in new tab") {
+                                    viewModel.dismissContextMenu()
+                                    viewModel.createNewTab(
+                                        url = menu.srcUri,
+                                        isPrivate = activeTab.isPrivate,
+                                        switchTo = true
+                                    )
+                                }
+                                ContextMenuRow("Copy image link") {
+                                    viewModel.dismissContextMenu()
+                                    copyText("Image URL", menu.srcUri)
+                                }
+                                ContextMenuRow("Share image link") {
+                                    viewModel.dismissContextMenu()
+                                    shareUrl(menu.srcUri)
+                                }
+                                ContextMenuRow("Download image") {
+                                    viewModel.dismissContextMenu()
+                                    viewModel.downloadLink(menu.srcUri)
+                                }
+                            }
+                        } else {
+                            Text(
+                                "Choose a group for this tab",
+                                style = androidx.compose.material3.MaterialTheme.typography.labelLarge
+                            )
+                            tabGroups.forEach { grp ->
+                                ContextMenuRow(grp.name) {
+                                    viewModel.dismissContextMenu()
+                                    menu.linkUri?.let { viewModel.openLinkInGroup(it, grp.id) }
+                                }
+                            }
+                            ContextMenuRow("New group with this tab") {
                                 viewModel.dismissContextMenu()
-                                shareUrl(menu.linkUri)
-                            }) { Text("Share link") }
-                        }
-                        if (menu.srcUri != null) {
-                            TextButton(onClick = {
-                                viewModel.dismissContextMenu()
-                                viewModel.createNewTab(
-                                    url = menu.srcUri,
-                                    isPrivate = activeTab.isPrivate,
-                                    switchTo = true
-                                )
-                            }) { Text("Open image") }
+                                menu.linkUri?.let {
+                                    viewModel.createGroupAndOpenLink("Group", TabGroupColor.CYAN, it)
+                                }
+                            }
+                            ContextMenuRow("Back") { showGroupPicker = false }
                         }
                     }
                 },
@@ -895,5 +1024,17 @@ private fun HelixBrowserRoot(viewModel: BrowserViewModel) {
                 }
             )
         }
+    }
+}
+
+@Composable
+private fun ContextMenuRow(label: String, onClick: () -> Unit) {
+    TextButton(
+        onClick = onClick,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 2.dp)
+    ) {
+        Text(label, modifier = Modifier.fillMaxWidth())
     }
 }
