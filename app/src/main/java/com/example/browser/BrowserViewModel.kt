@@ -24,8 +24,11 @@ import com.example.data.model.BrowserTab
 import com.example.data.model.OverlayScreen
 import com.example.data.model.ReaderArticle
 import com.example.data.model.RecentlyClosedTab
-import com.example.data.model.HELIX_TUBE_NAME
-import com.example.data.model.HELIX_TUBE_URL
+import com.example.data.model.YOUTUBE_NAME
+import com.example.data.model.YOUTUBE_URL
+import com.example.data.model.isYouTubeUrl
+import com.example.data.model.normalizeYouTubeUrl
+import com.example.data.model.planOpenInCurrentGroup
 import com.example.data.model.SearchEnginePreset
 import com.example.data.model.StartupBehavior
 import com.example.data.model.TabGroup
@@ -127,6 +130,19 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     private val _fullscreen = MutableStateFlow(false)
     val fullscreen: StateFlow<Boolean> = _fullscreen.asStateFlow()
+
+    /** Tab that owns the current fullscreen video, if any. */
+    private val _fullscreenTabId = MutableStateFlow<String?>(null)
+    val fullscreenTabId: StateFlow<String?> = _fullscreenTabId.asStateFlow()
+
+    /** Last reported fullscreen video size, for orientation and PiP. */
+    private val _videoAspect = MutableStateFlow<Pair<Int, Int>?>(null)
+    val videoAspect: StateFlow<Pair<Int, Int>?> = _videoAspect.asStateFlow()
+
+    /** Browser chrome visibility; hides on scroll down on YouTube. */
+    private val _chromeVisible = MutableStateFlow(true)
+    val chromeVisible: StateFlow<Boolean> = _chromeVisible.asStateFlow()
+    private var lastScrollY = 0
 
     data class ContextMenuRequest(
         val tabId: String,
@@ -235,7 +251,33 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
         engineManager.onPromptRequested = { prompt -> _pendingPrompt.value = prompt }
 
-        engineManager.onFullscreenChanged = { full -> _fullscreen.value = full }
+        engineManager.onFullscreenChanged = { tabId, full ->
+            _fullscreen.value = full
+            _fullscreenTabId.value = if (full) tabId else null
+            if (!full) {
+                _videoAspect.value = null
+                _chromeVisible.value = true
+            }
+        }
+
+        engineManager.onVideoAspect = { width, height ->
+            if (_fullscreen.value) _videoAspect.value = width to height
+        }
+
+        engineManager.onScrollChanged = { tabId, scrollY ->
+            // YouTube watch pages feel like the app: chrome slides away
+            // while scrolling down and comes back on scroll up or at top.
+            val tab = _tabs.value.firstOrNull { it.id == tabId }
+            if (tabId == _activeTabId.value && tab != null && isYouTubeUrl(tab.url)) {
+                when {
+                    scrollY < 80 -> _chromeVisible.value = true
+                    scrollY > lastScrollY + 24 && scrollY > 240 ->
+                        _chromeVisible.value = false
+                    scrollY < lastScrollY - 12 -> _chromeVisible.value = true
+                }
+                lastScrollY = scrollY
+            }
+        }
 
         engineManager.onMediaPlaybackChanged = { tabId, isPlaying, title ->
             if (isPlaying) {
@@ -271,14 +313,19 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun exitFullscreen() {
-        engineManager.exitFullscreen(activeTab().id)
+        engineManager.exitFullscreen(_fullscreenTabId.value ?: activeTab().id)
         _fullscreen.value = false
+        _fullscreenTabId.value = null
+        _videoAspect.value = null
+        _chromeVisible.value = true
     }
 
     private fun initializeLocalState() {
         launchIo {
             prefsRepo.applyRound2DefaultsOnce()
+            loadTabGroups()
             seedDefaultShortcutsOnce()
+            renameYouTubeShortcutOnce()
             val initialSettings = prefsRepo.settingsFlow.first()
             adBlockEngine.updateSettings(initialSettings)
             engineManager.currentSettings = initialSettings
@@ -344,7 +391,12 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         } else {
             s.searchEngine.searchUrlTemplate
         }
-        val resolved = BrowserEngineManager.resolveInputToUrl(rawInput, template, s.httpsFirstEnabled)
+        val resolved = normalizeYouTubeUrl(
+            BrowserEngineManager.resolveInputToUrl(rawInput, template, s.httpsFirstEnabled),
+            tab.isDesktopMode
+        )
+        _chromeVisible.value = true
+        lastScrollY = 0
         if (resolved.isBlank()) return
 
         _readerArticle.value = null
@@ -376,17 +428,29 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         url: String = "",
         isPrivate: Boolean = false,
         groupId: String? = null,
-        switchTo: Boolean = true
+        switchTo: Boolean = true,
+        insertAfterTabId: String? = null
     ) {
+        val desktop = settings.value.defaultDesktopMode
+        val cleanUrl = normalizeYouTubeUrl(url, desktop)
         val tab = BrowserTab(
             id = newTabId(),
-            url = url,
-            title = if (url.isBlank()) (if (isPrivate) "Private Tab" else "New Tab") else url,
+            url = cleanUrl,
+            title = if (cleanUrl.isBlank()) (if (isPrivate) "Private Tab" else "New Tab") else cleanUrl,
             isPrivate = isPrivate,
             groupId = groupId,
-            isDesktopMode = settings.value.defaultDesktopMode
+            isDesktopMode = desktop
         )
-        _tabs.update { it + tab }
+        _tabs.update { list ->
+            val afterIndex = insertAfterTabId?.let { id -> list.indexOfFirst { it.id == id } } ?: -1
+            if (afterIndex >= 0) {
+                list.toMutableList().apply { add(afterIndex + 1, tab) }
+            } else {
+                list + tab
+            }
+        }
+        _chromeVisible.value = true
+        lastScrollY = 0
         if (switchTo) {
             selectTab(tab.id)
         }
@@ -395,6 +459,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun selectTab(tabId: String) {
+        _chromeVisible.value = true
+        lastScrollY = 0
         captureTabThumbnail(_activeTabId.value)
         _activeTabId.value = tabId
         _readerArticle.value = null
@@ -461,6 +527,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     fun createTabGroup(name: String, color: TabGroupColor, initialTabId: String? = null) {
         val group = TabGroup(id = "grp_${UUID.randomUUID().toString().take(8)}", name = name.trim().ifBlank { "Group" }, color = color)
         _tabGroups.update { it + group }
+        persistTabGroups()
         if (initialTabId != null) {
             assignTabToGroup(initialTabId, group.id)
         }
@@ -473,6 +540,58 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     fun toggleGroupCollapsed(groupId: String) {
         _tabGroups.update { list -> list.map { if (it.id == groupId) it.copy(isCollapsed = !it.isCollapsed) else it } }
+        persistTabGroups()
+    }
+
+    /** Groups survive restarts, like Chrome tab groups. */
+    private fun persistTabGroups() {
+        val groups = _tabGroups.value
+        launchIo {
+            val arr = JSONArray()
+            groups.forEach { g ->
+                arr.put(JSONObject().apply {
+                    put("id", g.id)
+                    put("name", g.name)
+                    put("color", g.color.name)
+                    put("collapsed", g.isCollapsed)
+                })
+            }
+            getApplication<Application>()
+                .getSharedPreferences("helix_groups", Context.MODE_PRIVATE)
+                .edit().putString("groups_json", arr.toString()).apply()
+        }
+    }
+
+    private fun loadTabGroups() {
+        runCatching {
+            val raw = getApplication<Application>()
+                .getSharedPreferences("helix_groups", Context.MODE_PRIVATE)
+                .getString("groups_json", null) ?: return
+            val arr = JSONArray(raw)
+            val groups = List(arr.length()) { i ->
+                val o = arr.getJSONObject(i)
+                TabGroup(
+                    id = o.optString("id"),
+                    name = o.optString("name", "Group"),
+                    color = runCatching {
+                        TabGroupColor.valueOf(o.optString("color"))
+                    }.getOrDefault(TabGroupColor.CYAN),
+                    isCollapsed = o.optBoolean("collapsed", false)
+                )
+            }.filter { it.id.isNotBlank() }
+            if (groups.isNotEmpty()) _tabGroups.value = groups
+        }
+    }
+
+    /** Switch to the next tab in the active tab group, wrapping around. */
+    fun cycleGroupTab() {
+        val current = activeTab()
+        val groupId = current.groupId ?: return
+        val members = _tabs.value.filter { it.groupId == groupId }
+        if (members.size < 2) return
+        val index = members.indexOfFirst { it.id == current.id }
+        val next = members[(index + 1).mod(members.size)]
+        selectTab(next.id)
     }
 
     fun toggleDesktopSiteForActiveTab() {
@@ -565,19 +684,84 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    /** Open a long-pressed link in a chosen group, or a fresh group. */
-    fun openLinkInGroup(url: String, groupId: String?) {
-        createNewTab(url = url, isPrivate = false, groupId = groupId, switchTo = true)
+    /**
+     * Chrome behavior for "Open in new tab in group": the new tab opens
+     * right after the source tab, inside the source tab group. If the
+     * source tab has no group, one is created and both tabs join it.
+     */
+    fun openLinkInCurrentGroup(url: String, sourceTabId: String) {
+        val source = _tabs.value.firstOrNull { it.id == sourceTabId } ?: activeTab()
+        val host = runCatching { Uri.parse(source.url).host.orEmpty() }.getOrDefault("")
+        val plan = planOpenInCurrentGroup(
+            sourceGroupId = source.groupId,
+            existingGroupIds = _tabGroups.value.map { it.id }.toSet(),
+            sourceHost = host,
+            existingGroupCount = _tabGroups.value.size
+        )
+        val groupId = if (plan.createGroupName != null) {
+            val group = TabGroup(
+                id = "grp_${UUID.randomUUID().toString().take(8)}",
+                name = plan.createGroupName,
+                color = plan.createGroupColor ?: TabGroupColor.CYAN
+            )
+            _tabGroups.update { it + group }
+            persistTabGroups()
+            if (plan.assignSourceToGroup) {
+                _tabs.update { list ->
+                    list.map { if (it.id == source.id) it.copy(groupId = group.id) else it }
+                }
+            }
+            group.id
+        } else {
+            plan.groupId
+        }
+        createNewTab(
+            url = url,
+            isPrivate = source.isPrivate,
+            groupId = groupId,
+            switchTo = true,
+            insertAfterTabId = source.id
+        )
     }
 
-    fun createGroupAndOpenLink(name: String, color: TabGroupColor, url: String) {
+    /** Open a long-pressed link in a chosen group (secondary picker). */
+    fun openLinkInGroup(url: String, groupId: String?, sourceTabId: String? = null) {
+        val source = sourceTabId?.let { id -> _tabs.value.firstOrNull { it.id == id } }
+        createNewTab(
+            url = url,
+            isPrivate = source?.isPrivate ?: false,
+            groupId = groupId,
+            switchTo = true,
+            insertAfterTabId = source?.id
+        )
+    }
+
+    fun createGroupAndOpenLink(
+        name: String,
+        color: TabGroupColor,
+        url: String,
+        sourceTabId: String? = null
+    ) {
+        val source = sourceTabId?.let { id -> _tabs.value.firstOrNull { it.id == id } }
         val group = TabGroup(
             id = "grp_${UUID.randomUUID().toString().take(8)}",
             name = name.trim().ifBlank { "Group" },
             color = color
         )
         _tabGroups.update { it + group }
-        createNewTab(url = url, isPrivate = false, groupId = group.id, switchTo = true)
+        persistTabGroups()
+        if (source != null) {
+            _tabs.update { list ->
+                list.map { if (it.id == source.id) it.copy(groupId = group.id) else it }
+            }
+        }
+        createNewTab(
+            url = url,
+            isPrivate = source?.isPrivate ?: false,
+            groupId = group.id,
+            switchTo = true,
+            insertAfterTabId = source?.id
+        )
     }
 
     /** Download a long-pressed link through the normal download path. */
@@ -595,7 +779,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         if (db.shortcutDao().count() > 0) return
         db.shortcutDao().insertAll(
             listOf(
-                ShortcutEntity(title = HELIX_TUBE_NAME, url = HELIX_TUBE_URL, category = "Everyday", sortOrder = 0),
+                ShortcutEntity(title = YOUTUBE_NAME, url = YOUTUBE_URL, category = "Everyday", sortOrder = 0),
                 ShortcutEntity(title = "Google", url = "https://www.google.com", category = "Everyday", sortOrder = 1),
                 ShortcutEntity(title = "Facebook", url = "https://m.facebook.com", category = "Everyday", sortOrder = 2),
                 ShortcutEntity(title = "Messenger", url = "https://www.messenger.com", category = "Everyday", sortOrder = 3),
@@ -603,6 +787,19 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 ShortcutEntity(title = "Wikipedia", url = "https://en.wikipedia.org", category = "Everyday", sortOrder = 5)
             )
         )
+    }
+
+    /** Existing installs: the seeded HelixTube shortcut becomes YouTube. */
+    private suspend fun renameYouTubeShortcutOnce() {
+        val prefs = getApplication<Application>()
+            .getSharedPreferences("helix_home", Context.MODE_PRIVATE)
+        if (prefs.getBoolean("youtube_renamed", false)) return
+        prefs.edit().putBoolean("youtube_renamed", true).apply()
+        runCatching {
+            db.shortcutDao().getAllOnce()
+                .filter { it.title == "HelixTube" && isYouTubeUrl(it.url) }
+                .forEach { db.shortcutDao().update(it.copy(title = YOUTUBE_NAME)) }
+        }
     }
 
     // --- Shortcuts ---

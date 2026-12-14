@@ -10,6 +10,7 @@ import com.example.core.SafeCall
 import com.example.data.model.BrowserSettings
 import com.example.data.model.DohProvider
 import com.example.data.model.isYouTubeUrl
+import com.example.data.model.normalizeYouTubeUrl
 import com.example.data.model.privacyPrefsFor
 import com.example.data.model.ReaderArticle
 import com.example.data.model.RuntimeEngineInfo
@@ -105,7 +106,9 @@ class BrowserEngineManager(
     var onRequestBlocked: ((tabId: String) -> Unit)? = null
     var onDownloadRequested: ((url: String, userAgent: String, contentDisposition: String, mimeType: String, contentLength: Long) -> Unit)? = null
     var onPermissionRequested: ((PendingWebPermission) -> Unit)? = null
-    var onFullscreenChanged: ((Boolean) -> Unit)? = null
+    var onFullscreenChanged: ((tabId: String, fullScreen: Boolean) -> Unit)? = null
+    var onScrollChanged: ((tabId: String, scrollY: Int) -> Unit)? = null
+    var onVideoAspect: ((width: Int, height: Int) -> Unit)? = null
     var onFindMatchesUpdated: ((activeOrdinal: Int, totalMatches: Int) -> Unit)? = null
     var onNewTabRequested: ((url: String, isPrivate: Boolean) -> Unit)? = null
     var onToast: ((String) -> Unit)? = null
@@ -151,6 +154,7 @@ class BrowserEngineManager(
             runtime = created
             lastEngineError = null
             applyGeckoPrefs(currentSettings)
+            installYouTubeHelper(created)
             return created
         }
     }
@@ -292,7 +296,7 @@ class BrowserEngineManager(
         // Privacy level. Balanced keeps the real timezone and natural canvas
         // so Google rarely shows a captcha and score sites do not flag the
         // disguise; Strict spoofs timezone and randomizes canvas.
-        val privacy = privacyPrefsFor(s.privacyLevel, s.blockWebRtcMediaAuto)
+        val privacy = privacyPrefsFor(s.privacyLevel, s.webRtcEnabled)
         boolPref("privacy.resistFingerprinting", privacy.resistFingerprinting)
         boolPref("privacy.resistFingerprinting.pbmode", privacy.resistFingerprintingPrivate)
         boolPref("privacy.fingerprintingProtection", privacy.fingerprintingProtection)
@@ -304,13 +308,21 @@ class BrowserEngineManager(
         intPref("media.autoplay.default", 1)
         // Do Not Track header follows the same toggle as Global Privacy Control.
         boolPref("privacy.donottrackheader.enabled", s.doNotTrackEnabled)
-        // WebRTC: never reveal the local network address. Host candidates are
-        // obfuscated behind mDNS names, only the default route is offered,
-        // and Strict removes host candidates entirely.
+        // WebRTC is off by default in both privacy levels. Host obfuscation
+        // alone was not enough: on dual-stack networks the public (srflx)
+        // candidate can differ from the connection IP, which privacy score
+        // sites flag as an IP leak. With peerconnection disabled, sites
+        // cannot gather any candidate at all. When the user turns WebRTC
+        // on for video calls, host obfuscation and default-route-only
+        // still apply, and Strict still removes host candidates.
+        // These prefs apply to new peer connections; open pages may need
+        // a reload after toggling, which the Settings copy says.
+        boolPref("media.peerconnection.enabled", privacy.webRtcEnabled)
         boolPref("media.peerconnection.ice.obfuscate_host_addresses", privacy.webRtcObfuscateHostAddresses)
         boolPref("media.peerconnection.ice.default_address_only", privacy.webRtcDefaultAddressOnly)
         boolPref("media.peerconnection.ice.no_host", privacy.webRtcNoHost)
         boolPref("media.peerconnection.ice.proxy_only_if_behind_proxy", true)
+        boolPref("media.peerconnection.use_document_iceservers", privacy.webRtcEnabled)
     }
 
     // ------------------------------------------------------------ tabs
@@ -446,6 +458,14 @@ class BrowserEngineManager(
                     openExternalScheme(uri)
                     return GeckoResult.fromValue(AllowOrDeny.DENY)
                 }
+                // Prefer mobile YouTube on phones; desktop mode opts out.
+                val mobileYouTube = normalizeYouTubeUrl(uri, state.isDesktopMode)
+                if (mobileYouTube != uri) {
+                    SafeCall.safeRun("youtube-mobile-redirect") {
+                        state.session.loadUri(mobileYouTube)
+                    }
+                    return GeckoResult.fromValue(AllowOrDeny.DENY)
+                }
                 if (request.target == GeckoSession.NavigationDelegate.TARGET_WINDOW_NEW &&
                     !request.isDirectNavigation
                 ) {
@@ -521,7 +541,9 @@ class BrowserEngineManager(
             }
 
             override fun onFullScreen(session: GeckoSession, fullScreen: Boolean) {
-                onFullscreenChanged?.invoke(fullScreen)
+                SafeCall.safeRun("fullscreen-callback") {
+                    onFullscreenChanged?.invoke(tabId, fullScreen)
+                }
             }
 
             override fun onContextMenu(
@@ -553,6 +575,14 @@ class BrowserEngineManager(
                 state.url = ""
                 state.loadedOnce = false
                 emitState(tabId, state)
+            }
+        }
+
+        session.scrollDelegate = object : GeckoSession.ScrollDelegate {
+            override fun onScrollChanged(session: GeckoSession, scrollX: Int, scrollY: Int) {
+                SafeCall.safeRun("scroll-callback") {
+                    onScrollChanged?.invoke(tabId, scrollY)
+                }
             }
         }
 
@@ -620,7 +650,7 @@ class BrowserEngineManager(
                 audio: Array<out GeckoSession.PermissionDelegate.MediaSource>?,
                 callback: GeckoSession.PermissionDelegate.MediaCallback
             ) {
-                if (currentSettings.blockWebRtcMediaAuto) {
+                if (!currentSettings.webRtcEnabled || currentSettings.blockWebRtcMediaAuto) {
                     callback.reject()
                     return
                 }
@@ -1082,12 +1112,13 @@ class BrowserEngineManager(
             return
         }
         val state = tabs[tabId] ?: return
-        state.url = rawUrl
+        val url = normalizeYouTubeUrl(rawUrl, state.isDesktopMode)
+        state.url = url
         state.loadedOnce = true
         state.isLoading = true
         state.progress = 0
         emitState(tabId, state)
-        runCatching { state.session.loadUri(rawUrl) }
+        runCatching { state.session.loadUri(url) }
     }
 
     fun goBack(tabId: String): Boolean {
@@ -1249,6 +1280,52 @@ class BrowserEngineManager(
 
     // ------------------------------------------------------------ add-ons
 
+    /**
+     * Built-in YouTube helper extension (assets/helix-youtube): hides the
+     * "Open App" promo banner with CSS and reports the fullscreen video
+     * size so the activity can orient like the YouTube app. Failure is
+     * silent; browsing never depends on it.
+     */
+    private fun installYouTubeHelper(rt: GeckoRuntime) {
+        SafeCall.safeRun("youtube-helper-install") {
+            rt.webExtensionController
+                .ensureBuiltIn("resource://android/assets/helix-youtube/", YOUTUBE_HELPER_ID)
+                .accept({ ext ->
+                    if (ext != null) {
+                        SafeCall.safeRun("youtube-helper-delegate") {
+                            ext.setMessageDelegate(
+                                object : WebExtension.MessageDelegate {
+                                    override fun onMessage(
+                                        nativeApp: String,
+                                        message: Any,
+                                        sender: WebExtension.MessageSender
+                                    ): GeckoResult<Any>? {
+                                        SafeCall.safeRun("youtube-helper-message") {
+                                            val json = message as? org.json.JSONObject
+                                            if (json?.optString("type") == "helix-fullscreen-video") {
+                                                val w = json.optInt("width", 0)
+                                                val h = json.optInt("height", 0)
+                                                if (w > 0 && h > 0) {
+                                                    SafeCall.runOnMainThread("video-aspect") {
+                                                        onVideoAspect?.invoke(w, h)
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        return null
+                                    }
+                                },
+                                "helix"
+                            )
+                            rt.webExtensionController
+                                .setAllowedInPrivateBrowsing(ext, true)
+                                .accept({ }, { })
+                        }
+                    }
+                }, { })
+        }
+    }
+
     fun listAddOns(onResult: (List<AddOnInfo>) -> Unit) {
         SafeCall.runOnMainThread("addons-list") {
         val rt = runtimeOrNull()
@@ -1259,7 +1336,7 @@ class BrowserEngineManager(
         runCatching {
             rt.webExtensionController.list()
                 .accept({ list ->
-                    onResult(list.orEmpty().map { it.toAddOnInfo() })
+                    onResult(list.orEmpty().filter { it.id != YOUTUBE_HELPER_ID }.map { it.toAddOnInfo() })
                 }, { onResult(emptyList()) })
         }.onFailure { onResult(emptyList()) }
         }
@@ -1339,6 +1416,7 @@ class BrowserEngineManager(
     )
 
     companion object {
+        const val YOUTUBE_HELPER_ID = "helix-youtube@helix.browser"
         private val WEB_SCHEMES = setOf("http", "https", "about", "data", "blob", "file", "view-source")
 
         fun resolveInputToUrl(input: String, searchTemplate: String, httpsFirst: Boolean): String {
