@@ -12,7 +12,16 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -38,6 +47,8 @@ import androidx.compose.material.icons.outlined.Extension
 import androidx.compose.material.icons.outlined.FindInPage
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Home
+import androidx.compose.material.icons.outlined.AddToHomeScreen
+import androidx.compose.material.icons.outlined.PlayCircleOutline
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.KeyboardArrowUp
 import androidx.compose.material.icons.outlined.Lock
@@ -115,7 +126,7 @@ fun HelixBrowserBar(
     onVoiceSearch: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    var addressText by remember(activeTab.id, activeTab.url) { mutableStateOf(activeTab.url) }
+    var addressText by remember(activeTab.id) { mutableStateOf(activeTab.url) }
     var isFocused by remember { mutableStateOf(false) }
     val focusManager = LocalFocusManager.current
 
@@ -143,14 +154,21 @@ fun HelixBrowserBar(
         tonalElevation = 2.dp,
         modifier = modifier
             .fillMaxWidth()
-            .then(if (isBottomBar) Modifier.navigationBarsPadding() else Modifier)
+            // Edge to edge means adjustResize no longer lifts the bar; the IME
+            // inset does, and Compose animates it with the keyboard.
+            .then(if (isBottomBar) Modifier.imePadding().navigationBarsPadding() else Modifier)
+            .animateContentSize(animationSpec = tween(220))
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
             if (isBottomBar) {
                 HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.22f))
             }
 
-            if (isBottomBar && matchingSuggestions.isNotEmpty()) {
+            AnimatedVisibility(
+                visible = isBottomBar && matchingSuggestions.isNotEmpty(),
+                enter = expandVertically(tween(200)) + fadeIn(tween(200)),
+                exit = shrinkVertically(tween(160)) + fadeOut(tween(160))
+            ) {
                 AddressSuggestionsList(
                     suggestions = matchingSuggestions,
                     onSelect = { url ->
@@ -179,13 +197,18 @@ fun HelixBrowserBar(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
+                val omniboxHeight by animateDpAsState(
+                    targetValue = if (isFocused) 50.dp else 42.dp,
+                    animationSpec = tween(220),
+                    label = "omnibox_height"
+                )
                 Surface(
-                    shape = RoundedCornerShape(22.dp),
+                    shape = RoundedCornerShape(24.dp),
                     color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
-                    border = if (isFocused) BorderStroke(1.2.dp, MaterialTheme.colorScheme.primary) else null,
+                    border = if (isFocused) BorderStroke(1.4.dp, MaterialTheme.colorScheme.primary) else null,
                     modifier = Modifier
                         .weight(1f)
-                        .height(42.dp)
+                        .height(omniboxHeight)
                 ) {
                     Row(
                         modifier = Modifier
@@ -470,6 +493,9 @@ fun BrowserMenuSheet(
     onSharePage: () -> Unit,
     onCopyUrl: () -> Unit,
     onShowQrCode: () -> Unit,
+    onOpenHelixTube: () -> Unit = {},
+    onCreateHelixTubeShortcut: () -> Unit = {},
+    onAddToHomeScreen: () -> Unit = {},
     onOpenOverlay: (OverlayScreen) -> Unit
 ) {
     ModalBottomSheet(
@@ -524,7 +550,10 @@ fun BrowserMenuSheet(
                 Triple(Icons.Outlined.DesktopWindows, if (activeTab.isDesktopMode) "Mobile site" else "Desktop site") { onToggleDesktopSite() },
                 Triple(Icons.Outlined.MenuBook, "Reader mode") { onOpenReaderMode() },
                 Triple(Icons.Outlined.FindInPage, "Find in page") { onOpenFindInPage() },
-                Triple(Icons.Outlined.Translate, "Translate") { onTranslatePage() }
+                Triple(Icons.Outlined.Translate, "Translate") { onTranslatePage() },
+                Triple(Icons.Outlined.PlayCircleOutline, "HelixTube") { onOpenHelixTube() },
+                Triple(Icons.Outlined.AddToHomeScreen, "Add HelixTube to home screen") { onCreateHelixTubeShortcut() },
+                Triple(Icons.Outlined.AddToHomeScreen, "Add this site to home screen") { onAddToHomeScreen() }
             )
 
             entries.chunked(2).forEach { pair ->
@@ -552,6 +581,7 @@ fun BrowserMenuSheet(
                             }
                         }
                     }
+                    if (pair.size == 1) Spacer(Modifier.weight(1f))
                 }
             }
             Spacer(Modifier.height(10.dp))

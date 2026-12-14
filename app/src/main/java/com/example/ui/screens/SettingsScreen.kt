@@ -82,6 +82,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.data.model.AccentPalette
+import com.example.data.model.PrivacyLevel
 import com.example.data.model.BrowserSettings
 import com.example.data.model.DohProvider
 import com.example.data.model.OverlayScreen
@@ -795,12 +796,54 @@ private fun PrivacySubpage(
                 checked = settings.blockPopups,
                 onCheckedChange = { v -> onUpdateSettings { it.copy(blockPopups = v) } }
             )
-            SettingsSwitchItem(
-                title = "Fingerprinting hardening",
-                subtitle = "Gecko fingerprinting resistance, on by default",
-                checked = settings.fingerprintingHardening,
-                onCheckedChange = { v -> onUpdateSettings { it.copy(fingerprintingHardening = v) } }
+            SettingsGroupHeader("Privacy level")
+            Text(
+                "Balanced keeps strong tracking protection and WebRTC leak " +
+                    "protection while looking like a normal phone, so Google rarely " +
+                    "shows a captcha. Strict spoofs timezone and randomizes canvas; " +
+                    "it protects more, but privacy score sites rate it lower. " +
+                    "Neither level hides your IP like a VPN.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp)
             )
+            PrivacyLevel.entries.forEach { level ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable {
+                            onUpdateSettings {
+                                it.copy(
+                                    privacyLevel = level,
+                                    fingerprintingHardening = level == PrivacyLevel.STRICT
+                                )
+                            }
+                        }
+                        .padding(horizontal = 20.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    RadioButton(
+                        selected = settings.privacyLevel == level,
+                        onClick = {
+                            onUpdateSettings {
+                                it.copy(
+                                    privacyLevel = level,
+                                    fingerprintingHardening = level == PrivacyLevel.STRICT
+                                )
+                            }
+                        }
+                    )
+                    Spacer(Modifier.width(12.dp))
+                    Column {
+                        Text(level.label, style = MaterialTheme.typography.titleMedium)
+                        Text(
+                            level.subtitle,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
             HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.16f))
             SettingsGroupHeader("Encrypted DNS (DNS-over-HTTPS)")
             Text(
@@ -1147,7 +1190,7 @@ private fun AboutKeyValue(label: String, value: String, highlightColor: Color? =
 private fun SettingsGroupHeader(text: String) {
     Text(
         text = text,
-        style = MaterialTheme.typography.labelLarge,
+        style = MaterialTheme.typography.titleSmall,
         color = MaterialTheme.colorScheme.primary,
         modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp)
     )

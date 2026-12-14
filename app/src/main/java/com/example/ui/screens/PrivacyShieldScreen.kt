@@ -49,6 +49,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.data.local.AdBlockRuleEntity
 import com.example.data.model.BrowserSettings
+import com.example.data.model.PrivacyLevel
 import com.example.privacy.PrivacyShieldStats
 import com.example.ui.theme.ShieldEmerald
 
@@ -195,10 +196,17 @@ fun PrivacyShieldScreen(
                                 onCheckedChange = { c -> onUpdateSettings { it.copy(doNotTrackEnabled = c) } }
                             )
                             PrivacySwitchRow(
-                                title = "Fingerprinting Hardening",
-                                subtitle = "Normalizes JS hardware concurrency & memory signals (may impact complex web apps)",
-                                checked = settings.fingerprintingHardening,
-                                onCheckedChange = { c -> onUpdateSettings { it.copy(fingerprintingHardening = c) } }
+                                title = "Strict privacy level",
+                                subtitle = "Off is Balanced: strong protection, normal timezone and canvas, fewer captchas. On spoofs timezone and randomizes canvas.",
+                                checked = settings.privacyLevel == PrivacyLevel.STRICT,
+                                onCheckedChange = { c ->
+                                    onUpdateSettings {
+                                        it.copy(
+                                            privacyLevel = if (c) PrivacyLevel.STRICT else PrivacyLevel.BALANCED,
+                                            fingerprintingHardening = c
+                                        )
+                                    }
+                                }
                             )
                             PrivacySwitchRow(
                                 title = "Block Auto WebRTC Camera/Mic",
