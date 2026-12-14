@@ -147,7 +147,8 @@ class HelixCoreUnitTest {
         val m = com.example.data.model.FullscreenEvent.DelegateChanged(
             tabId = "tab1", fullScreen = true, activeTabId = "tab1"
         )
-        val reduce = com.example.data.model::reduceFullscreen
+        val reduce: (com.example.data.model.FullscreenState, com.example.data.model.FullscreenEvent) -> com.example.data.model.FullscreenState =
+            { state, event -> com.example.data.model.reduceFullscreen(state, event) }
         val empty = com.example.data.model.FullscreenState()
 
         // Aspect outside fullscreen: stored only, no rotation applied.
