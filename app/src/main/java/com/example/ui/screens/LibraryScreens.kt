@@ -52,6 +52,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.local.BookmarkEntity
+import com.example.ui.components.PlayfulEmptyState
 import com.example.data.local.DownloadEntity
 import com.example.data.local.HistoryEntity
 import java.text.SimpleDateFormat
@@ -139,18 +140,11 @@ fun BookmarksScreen(
             }
 
             if (filtered.isEmpty()) {
-                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Icon(Icons.Filled.Bookmark, null, modifier = Modifier.size(44.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Spacer(Modifier.height(10.dp))
-                        Text("No bookmarks yet", style = MaterialTheme.typography.titleMedium)
-                        Text(
-                            "Tap + to add one or bookmark pages from the browser menu.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
+                PlayfulEmptyState(
+                    title = "No bookmarks yet",
+                    message = "This shelf is empty and ready. Tap + to add one, " +
+                        "or bookmark a page from the browser menu."
+                )
             } else {
                 LazyColumn(
                     contentPadding = PaddingValues(16.dp),
@@ -276,13 +270,11 @@ fun HistoryScreen(
             )
 
             if (filtered.isEmpty()) {
-                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Icon(Icons.Filled.History, null, modifier = Modifier.size(44.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Spacer(Modifier.height(10.dp))
-                        Text("No browsing history", style = MaterialTheme.typography.titleMedium)
-                    }
-                }
+                PlayfulEmptyState(
+                    title = "A clean slate",
+                    message = "No browsing history here. The web is waiting, " +
+                        "go make some footprints."
+                )
             } else {
                 LazyColumn(
                     contentPadding = PaddingValues(16.dp),
@@ -365,18 +357,11 @@ fun DownloadsScreen(
             }
 
             if (downloads.isEmpty()) {
-                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Icon(Icons.Filled.Download, null, modifier = Modifier.size(44.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Spacer(Modifier.height(10.dp))
-                        Text("No downloads yet", style = MaterialTheme.typography.titleMedium)
-                        Text(
-                            "Files downloaded in Helix use Android's native DownloadManager.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
+                PlayfulEmptyState(
+                    title = "Nothing downloaded yet",
+                    message = "Files you download in Helix will land here, " +
+                        "neatly stacked and easy to find."
+                )
             } else {
                 LazyColumn(
                     contentPadding = PaddingValues(16.dp),
