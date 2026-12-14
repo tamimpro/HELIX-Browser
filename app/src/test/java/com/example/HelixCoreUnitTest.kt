@@ -15,11 +15,46 @@ import org.junit.Test
 class HelixCoreUnitTest {
 
     @Test
-    fun defaultSearchEngineIsDuckDuckGo() {
+    fun defaultSearchEngineIsGoogle() {
         val defaults = BrowserSettings()
-        assertEquals(SearchEnginePreset.DUCKDUCKGO, defaults.searchEngine)
-        assertEquals("https://duckduckgo.com/?q=%s", defaults.searchEngine.searchUrlTemplate)
+        assertEquals(SearchEnginePreset.GOOGLE, defaults.searchEngine)
+        assertEquals("https://www.google.com/search?q=%s", defaults.searchEngine.searchUrlTemplate)
         assertFalse(defaults.animatedStarfield)
+    }
+
+    @Test
+    fun privacyLevelMappingIsBalancedByDefault() {
+        val defaults = BrowserSettings()
+        assertEquals(com.example.data.model.PrivacyLevel.BALANCED, defaults.privacyLevel)
+        val balanced = com.example.data.model.privacyPrefsFor(
+            com.example.data.model.PrivacyLevel.BALANCED, blockWebRtcMediaAuto = false
+        )
+        // Balanced looks like a normal phone: no timezone spoof, WebRTC
+        // host addresses obfuscated so the local IP never leaks.
+        assertFalse(balanced.resistFingerprinting)
+        assertTrue(balanced.resistFingerprintingPrivate)
+        assertTrue(balanced.fingerprintingProtection)
+        assertTrue(balanced.webRtcObfuscateHostAddresses)
+        assertTrue(balanced.webRtcDefaultAddressOnly)
+        assertFalse(balanced.webRtcNoHost)
+        val strict = com.example.data.model.privacyPrefsFor(
+            com.example.data.model.PrivacyLevel.STRICT, blockWebRtcMediaAuto = false
+        )
+        assertTrue(strict.resistFingerprinting)
+        assertTrue(strict.webRtcNoHost)
+        assertTrue(strict.webRtcObfuscateHostAddresses)
+    }
+
+    @Test
+    fun youTubeUrlsAreDetected() {
+        assertTrue(com.example.data.model.isYouTubeUrl("https://m.youtube.com/watch?v=abc"))
+        assertTrue(com.example.data.model.isYouTubeUrl("https://www.youtube.com"))
+        assertTrue(com.example.data.model.isYouTubeUrl("https://youtu.be/abc"))
+        assertTrue(com.example.data.model.isYouTubeUrl(com.example.data.model.HELIX_TUBE_URL))
+        assertFalse(com.example.data.model.isYouTubeUrl("https://example.com/youtube.com"))
+        assertFalse(com.example.data.model.isYouTubeUrl("https://notyoutube.com"))
+        assertFalse(com.example.data.model.isYouTubeUrl(null))
+        assertEquals("HelixTube", com.example.data.model.HELIX_TUBE_NAME)
     }
 
     @Test
@@ -35,7 +70,7 @@ class HelixCoreUnitTest {
         assertTrue(defaults.trackerBlockEnabled)
         assertTrue(defaults.httpsFirstEnabled)
         assertTrue(defaults.blockThirdPartyCookies)
-        assertTrue(defaults.fingerprintingHardening)
+        assertFalse(defaults.fingerprintingHardening)
         assertEquals(
             com.example.data.model.DohProvider.CLOUDFLARE,
             defaults.dohProvider
