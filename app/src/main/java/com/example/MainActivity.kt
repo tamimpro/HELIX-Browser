@@ -26,10 +26,13 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -47,13 +50,20 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.key
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.browser.BrowserViewModel
+import com.example.core.CrashGuard
+import com.example.core.SafeCall
+import com.example.data.model.BrowserTab
+import com.example.ui.components.HelixMark
+import com.example.ui.components.PlayfulEmptyState
 import com.example.data.model.OverlayScreen
 import com.example.data.model.ToolbarPosition
 import com.example.data.model.WallpaperPreset
@@ -72,6 +82,7 @@ import com.example.ui.screens.TabSwitcherScreen
 import com.example.ui.screens.UrlQrDialog
 import com.example.ui.screens.WallpaperStudioScreen
 import com.example.ui.theme.HelixBrowserTheme
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
@@ -95,9 +106,11 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun handleIncomingIntent(intent: Intent?) {
-        val dataUrl = intent?.dataString
-        if (!dataUrl.isNullOrBlank() && (dataUrl.startsWith("http://") || dataUrl.startsWith("https://"))) {
-            viewModel.createNewTab(url = dataUrl, isPrivate = false, switchTo = true)
+        SafeCall.safeRun("incoming-intent") {
+            val dataUrl = intent?.dataString
+            if (SafeCall.isSafeWebUrl(dataUrl)) {
+                viewModel.createNewTab(url = dataUrl.orEmpty(), isPrivate = false, switchTo = true)
+            }
         }
     }
 }
@@ -143,13 +156,23 @@ private fun HelixBrowserRoot(viewModel: BrowserViewModel) {
     }
 
     val activeTab = remember(tabs, activeTabId) {
-        tabs.firstOrNull { it.id == activeTabId } ?: tabs.first()
+        tabs.firstOrNull { it.id == activeTabId }
+            ?: tabs.firstOrNull()
+            ?: BrowserTab(id = "tab_fallback")
     }
     val isBookmarked = remember(bookmarks, activeTab.url) {
         bookmarks.any { it.url == activeTab.url }
     }
 
     var showMenuSheet by remember { mutableStateOf(false) }
+    var engineFailed by remember { mutableStateOf(false) }
+    var engineRetry by remember { mutableStateOf(0) }
+    var showSplash by remember { mutableStateOf(true) }
+    var crashReport by remember { mutableStateOf(CrashGuard.consumeReport(context)) }
+    LaunchedEffect(Unit) {
+        delay(950)
+        showSplash = false
+    }
     val snackbarHostState = remember { SnackbarHostState() }
 
     // File upload: Gecko asks, Android document picker answers.
@@ -169,7 +192,8 @@ private fun HelixBrowserRoot(viewModel: BrowserViewModel) {
                     result(emptyList())
                 }
         }
-        viewModel.refreshAddOns()
+        // Add-ons load lazily when the add-on screen opens. Touching the
+        // engine during startup only adds crash risk for no benefit.
     }
 
     // Screenshot protection while a private tab is active.
@@ -285,9 +309,11 @@ private fun HelixBrowserRoot(viewModel: BrowserViewModel) {
 
     val copyActiveUrl = {
         if (!activeTab.isHomepage) {
-            val cb = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-            cb.setPrimaryClip(ClipData.newPlainText("URL", activeTab.url))
-            viewModel.showToast("Link copied")
+            SafeCall.safeRun("copy-url") {
+                val cb = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                cb.setPrimaryClip(ClipData.newPlainText("URL", activeTab.url))
+                viewModel.showToast("Link copied")
+            }
         }
     }
 
@@ -297,7 +323,9 @@ private fun HelixBrowserRoot(viewModel: BrowserViewModel) {
                 type = "text/plain"
                 putExtra(Intent.EXTRA_TEXT, url)
             }
-            context.startActivity(Intent.createChooser(sendIntent, "Share link"))
+            SafeCall.safeRun("share-url") {
+                context.startActivity(Intent.createChooser(sendIntent, "Share link"))
+            }
         }
     }
 
@@ -407,17 +435,43 @@ private fun HelixBrowserRoot(viewModel: BrowserViewModel) {
                         onSaveShortcut = { id, title, url, cat -> viewModel.addOrUpdateShortcut(id, title, url, cat) },
                         onDeleteShortcut = { viewModel.deleteShortcut(it) }
                     )
+                } else if (engineFailed) {
+                    Column(
+                        modifier = Modifier.fillMaxSize(),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        PlayfulEmptyState(
+                            title = "The engine needs a moment",
+                            message = viewModel.engineManager.lastEngineError
+                                ?: "Helix could not start its Firefox engine. Your tabs and bookmarks are safe.",
+                            modifier = Modifier.weight(1f),
+                            animate = effectiveAnimations
+                        )
+                        Button(onClick = {
+                            engineFailed = false
+                            engineRetry++
+                        }) { Text("Try again") }
+                        TextButton(onClick = { viewModel.navigateToHome() }) {
+                            Text("Back to home")
+                        }
+                        Spacer(modifier = Modifier.padding(bottom = 24.dp))
+                    }
                 } else {
+                    key(engineRetry) {
                     AndroidView(
                         factory = { ctx ->
                             FrameLayout(ctx).apply {
                                 val geckoView = viewModel.engineManager.getOrCreateView(
                                     ctx, activeTab.id, activeTab.isPrivate, activeTab.isDesktopMode
                                 )
-                                (geckoView.parent as? ViewGroup)?.removeView(geckoView)
-                                addView(geckoView, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
-                                if (!viewModel.engineManager.hasLoaded(activeTab.id) && activeTab.url.isNotBlank()) {
-                                    viewModel.engineManager.loadUrl(activeTab.id, activeTab.url)
+                                if (geckoView == null) {
+                                    engineFailed = true
+                                } else {
+                                    (geckoView.parent as? ViewGroup)?.removeView(geckoView)
+                                    addView(geckoView, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+                                    if (!viewModel.engineManager.hasLoaded(activeTab.id) && activeTab.url.isNotBlank()) {
+                                        viewModel.engineManager.loadUrl(activeTab.id, activeTab.url)
+                                    }
                                 }
                             }
                         },
@@ -425,17 +479,22 @@ private fun HelixBrowserRoot(viewModel: BrowserViewModel) {
                             val geckoView = viewModel.engineManager.getOrCreateView(
                                 container.context, activeTab.id, activeTab.isPrivate, activeTab.isDesktopMode
                             )
-                            if (container.getChildAt(0) !== geckoView) {
-                                container.removeAllViews()
-                                (geckoView.parent as? ViewGroup)?.removeView(geckoView)
-                                container.addView(geckoView, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
-                            }
-                            if (!viewModel.engineManager.hasLoaded(activeTab.id) && activeTab.url.isNotBlank()) {
-                                viewModel.engineManager.loadUrl(activeTab.id, activeTab.url)
+                            if (geckoView == null) {
+                                engineFailed = true
+                            } else {
+                                if (container.getChildAt(0) !== geckoView) {
+                                    container.removeAllViews()
+                                    (geckoView.parent as? ViewGroup)?.removeView(geckoView)
+                                    container.addView(geckoView, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+                                }
+                                if (!viewModel.engineManager.hasLoaded(activeTab.id) && activeTab.url.isNotBlank()) {
+                                    viewModel.engineManager.loadUrl(activeTab.id, activeTab.url)
+                                }
                             }
                         },
                         modifier = Modifier.fillMaxSize()
                     )
+                    }
                 }
 
                 readerArticle?.let { article ->
@@ -477,8 +536,8 @@ private fun HelixBrowserRoot(viewModel: BrowserViewModel) {
                     onOpenUrl = { viewModel.navigateActiveTab(it) },
                     onAddBookmark = { t, u, f -> viewModel.addBookmark(t, u, f) },
                     onDeleteBookmark = { viewModel.deleteBookmark(it) },
-                    onExportBookmarks = { exportBookmarksLauncher.launch("helix_bookmarks.json") },
-                    onImportBookmarks = { importBookmarksLauncher.launch(arrayOf("application/json", "*/*")) },
+                    onExportBookmarks = { SafeCall.safeRun("export-bookmarks") { exportBookmarksLauncher.launch("helix_bookmarks.json") } },
+                    onImportBookmarks = { SafeCall.safeRun("import-bookmarks") { importBookmarksLauncher.launch(arrayOf("application/json", "*/*")) } },
                     onBack = { viewModel.setOverlay(OverlayScreen.NONE) }
                 )
                 OverlayScreen.HISTORY -> HistoryScreen(
@@ -498,7 +557,9 @@ private fun HelixBrowserRoot(viewModel: BrowserViewModel) {
                     onClearAll = { viewModel.clearDownloads() },
                     onBack = { viewModel.setOverlay(OverlayScreen.NONE) }
                 )
-                OverlayScreen.EXTENSIONS -> AddOnManagerScreen(
+                OverlayScreen.EXTENSIONS -> {
+                    LaunchedEffect(Unit) { viewModel.refreshAddOns() }
+                    AddOnManagerScreen(
                     addOns = addOns,
                     isLoading = addOnsLoading,
                     onInstallUBlock = { viewModel.installUBlockOrigin() },
@@ -516,7 +577,8 @@ private fun HelixBrowserRoot(viewModel: BrowserViewModel) {
                     },
                     onUninstall = { viewModel.uninstallAddOn(it) },
                     onBack = { viewModel.setOverlay(OverlayScreen.NONE) }
-                )
+                    )
+                }
                 OverlayScreen.PRIVACY_SHIELD -> {
                     val activeHost = runCatching { android.net.Uri.parse(activeTab.url).host.orEmpty() }.getOrDefault("")
                     PrivacyShieldScreen(
@@ -541,8 +603,8 @@ private fun HelixBrowserRoot(viewModel: BrowserViewModel) {
                         onUpdateSettings = { viewModel.updateSettings(it) },
                         onOpenOverlay = { viewModel.setOverlay(it) },
                         onClearBrowsingData = { h, c, ca, s -> viewModel.clearBrowsingData(h, c, ca, s) },
-                        onExportSettings = { exportSettingsLauncher.launch("helix_settings.json") },
-                        onImportSettings = { importSettingsLauncher.launch(arrayOf("application/json", "*/*")) },
+                        onExportSettings = { SafeCall.safeRun("export-settings") { exportSettingsLauncher.launch("helix_settings.json") } },
+                        onImportSettings = { SafeCall.safeRun("import-settings") { importSettingsLauncher.launch(arrayOf("application/json", "*/*")) } },
                         onResetSettings = { viewModel.resetSettings() },
                         onBack = { viewModel.setOverlay(OverlayScreen.NONE) }
                     )
@@ -551,7 +613,7 @@ private fun HelixBrowserRoot(viewModel: BrowserViewModel) {
                     settings = effectiveSettings,
                     onUpdateSettings = { viewModel.updateSettings(it) },
                     onPickCustomWallpaper = {
-                        wallpaperPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                        SafeCall.safeRun("wallpaper-picker") { wallpaperPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }
                     },
                     onBack = { viewModel.setOverlay(OverlayScreen.NONE) }
                 )
@@ -619,7 +681,7 @@ private fun HelixBrowserRoot(viewModel: BrowserViewModel) {
                             androidPerms.add(Manifest.permission.POST_NOTIFICATIONS)
                         }
                         if (androidPerms.isNotEmpty()) {
-                            runtimePermLauncher.launch(androidPerms.toTypedArray())
+                            SafeCall.safeRun("runtime-permissions") { runtimePermLauncher.launch(androidPerms.toTypedArray()) }
                         } else {
                             viewModel.resolveWebPermission(true)
                         }
@@ -747,11 +809,13 @@ private fun HelixBrowserRoot(viewModel: BrowserViewModel) {
                             }) { Text("Open in new tab") }
                             TextButton(onClick = {
                                 viewModel.dismissContextMenu()
-                                val cb = context.getSystemService(
-                                    Context.CLIPBOARD_SERVICE
-                                ) as ClipboardManager
-                                cb.setPrimaryClip(ClipData.newPlainText("URL", menu.linkUri))
-                                viewModel.showToast("Link copied")
+                                SafeCall.safeRun("copy-link") {
+                                    val cb = context.getSystemService(
+                                        Context.CLIPBOARD_SERVICE
+                                    ) as ClipboardManager
+                                    cb.setPrimaryClip(ClipData.newPlainText("URL", menu.linkUri))
+                                    viewModel.showToast("Link copied")
+                                }
                             }) { Text("Copy link") }
                             TextButton(onClick = {
                                 viewModel.dismissContextMenu()
@@ -773,6 +837,61 @@ private fun HelixBrowserRoot(viewModel: BrowserViewModel) {
                 confirmButton = {},
                 dismissButton = {
                     TextButton(onClick = { viewModel.dismissContextMenu() }) { Text("Close") }
+                }
+            )
+        }
+
+        // Playful startup splash: brief, animated, never blocks touches.
+        AnimatedVisibility(
+            visible = showSplash,
+            enter = fadeIn(tween(120)),
+            exit = fadeOut(tween(320))
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(androidx.compose.material3.MaterialTheme.colorScheme.background),
+                contentAlignment = Alignment.Center
+            ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    HelixMark(
+                        modifier = Modifier.padding(8.dp).size(150.dp),
+                        animate = effectiveAnimations
+                    )
+                    Text(
+                        text = "Helix Browser",
+                        style = androidx.compose.material3.MaterialTheme.typography.headlineSmall
+                    )
+                    Text(
+                        text = "Fast, private, a little bit playful",
+                        style = androidx.compose.material3.MaterialTheme.typography.bodySmall,
+                        color = androidx.compose.material3.MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
+
+        // Friendly note after a crash restart, with the short report.
+        crashReport?.let { report ->
+            AlertDialog(
+                onDismissRequest = { crashReport = null },
+                title = { Text("Helix stumbled, then got back up") },
+                text = {
+                    Column {
+                        Text(
+                            "Sorry about that. The app restarted safely and your " +
+                                "tabs and bookmarks should still be here."
+                        )
+                        Spacer(modifier = Modifier.padding(top = 10.dp))
+                        Text(
+                            text = report,
+                            style = androidx.compose.material3.MaterialTheme.typography.bodySmall,
+                            color = androidx.compose.material3.MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                },
+                confirmButton = {
+                    Button(onClick = { crashReport = null }) { Text("Keep browsing") }
                 }
             )
         }
