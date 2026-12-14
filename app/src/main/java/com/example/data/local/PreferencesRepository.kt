@@ -2,7 +2,9 @@ package com.example.data.local
 
 import android.content.Context
 import androidx.datastore.core.DataStore
+import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
 import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.floatPreferencesKey
@@ -18,11 +20,16 @@ import com.example.data.model.ThemeMode
 import com.example.data.model.ToolbarPosition
 import com.example.data.model.WallpaperPreset
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import org.json.JSONObject
 
-private val Context.helixDataStore: DataStore<Preferences> by preferencesDataStore(name = "helix_settings")
+// A corrupted settings file resets to defaults instead of crashing startup.
+private val Context.helixDataStore: DataStore<Preferences> by preferencesDataStore(
+    name = "helix_settings",
+    corruptionHandler = ReplaceFileCorruptionHandler { emptyPreferences() }
+)
 
 class PreferencesRepository(private val context: Context) {
 
@@ -81,8 +88,8 @@ class PreferencesRepository(private val context: Context) {
             wallpaperBlurDp = prefs[Keys.WALLPAPER_BLUR_DP] ?: 0f,
             cardOpacity = prefs[Keys.CARD_OPACITY] ?: 0.78f,
             animatedStarfield = prefs[Keys.ANIMATED_STARFIELD] ?: false,
-            searchEngine = prefs[Keys.SEARCH_ENGINE]?.let { runCatching { SearchEnginePreset.valueOf(it) }.getOrNull() } ?: SearchEnginePreset.GOOGLE,
-            customSearchUrl = prefs[Keys.CUSTOM_SEARCH_URL] ?: "https://www.google.com/search?q=%s",
+            searchEngine = prefs[Keys.SEARCH_ENGINE]?.let { runCatching { SearchEnginePreset.valueOf(it) }.getOrNull() } ?: SearchEnginePreset.DUCKDUCKGO,
+            customSearchUrl = prefs[Keys.CUSTOM_SEARCH_URL] ?: "https://duckduckgo.com/?q=%s",
             startupBehavior = prefs[Keys.STARTUP_BEHAVIOR]?.let { runCatching { StartupBehavior.valueOf(it) }.getOrNull() } ?: StartupBehavior.RESTORE_SESSION,
             defaultDesktopMode = prefs[Keys.DEFAULT_DESKTOP_MODE] ?: false,
             textScalePercent = prefs[Keys.TEXT_SCALE_PERCENT] ?: 100,
@@ -110,7 +117,7 @@ class PreferencesRepository(private val context: Context) {
             showRecentOnHomepage = prefs[Keys.SHOW_RECENT_HOME] ?: true,
             showBookmarksOnHomepage = prefs[Keys.SHOW_BOOKMARKS_HOME] ?: true
         )
-    }
+    }.catch { emit(BrowserSettings()) }
 
     suspend fun updateSettings(transform: (BrowserSettings) -> BrowserSettings) {
         val current = settingsFlow.first()
