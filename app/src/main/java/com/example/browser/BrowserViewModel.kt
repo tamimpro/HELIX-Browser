@@ -36,6 +36,9 @@ import com.example.data.model.SearchEnginePreset
 import com.example.data.model.StartupBehavior
 import com.example.data.model.TabGroup
 import com.example.data.model.TabGroupColor
+import com.example.data.model.OmniboxFocusEvent
+import com.example.data.model.TabOpenSource
+import com.example.data.model.shouldFocusOmniboxOnOpen
 import com.example.privacy.AdBlockEngine
 import com.example.privacy.PrivacyShieldStats
 import kotlinx.coroutines.CoroutineExceptionHandler
@@ -148,6 +151,21 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         .map { it.aspect }
         .stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
+    /**
+     * Omnibox focus instructions. Opening a link in a new tab or group
+     * tab emits focus=false, an active order to clear focus and keep
+     * the keyboard down while the page loads. Only an explicit New Tab
+     * landing on the blank homepage emits focus=true.
+     */
+    private val _omniboxFocusEvent = MutableStateFlow<OmniboxFocusEvent?>(null)
+    val omniboxFocusEvent: StateFlow<OmniboxFocusEvent?> = _omniboxFocusEvent.asStateFlow()
+    private var omniboxFocusSequence = 0L
+
+    private fun emitOmniboxFocus(tabId: String, focus: Boolean) {
+        omniboxFocusSequence += 1
+        _omniboxFocusEvent.value = OmniboxFocusEvent(tabId, focus, omniboxFocusSequence)
+    }
+
     /** Browser chrome visibility; hides on scroll down on YouTube. */
     private val _chromeVisible = MutableStateFlow(true)
     val chromeVisible: StateFlow<Boolean> = _chromeVisible.asStateFlow()
@@ -253,7 +271,14 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         }
 
         engineManager.onNewTabRequested = { url, isPrivate ->
-            createNewTab(url = url, isPrivate = isPrivate, switchTo = true)
+            // target=_blank and window.open: load quietly, no omnibox
+            // popup and no keyboard, like Chrome.
+            createNewTab(
+                url = url,
+                isPrivate = isPrivate,
+                switchTo = true,
+                source = TabOpenSource.LINK
+            )
         }
 
         engineManager.onToast = { msg -> showToast(msg) }
@@ -482,7 +507,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         isPrivate: Boolean = false,
         groupId: String? = null,
         switchTo: Boolean = true,
-        insertAfterTabId: String? = null
+        insertAfterTabId: String? = null,
+        source: TabOpenSource = TabOpenSource.OTHER
     ) {
         val desktop = settings.value.defaultDesktopMode
         val cleanUrl = normalizeYouTubeUrl(url, desktop)
@@ -506,12 +532,22 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         lastScrollY = 0
         if (switchTo) {
             selectTab(tab.id)
+            // Emitted after selectTab so this instruction wins: link and
+            // group opens clear focus and keep the keyboard down; only
+            // an explicit blank New Tab may focus search.
+            emitOmniboxFocus(
+                tab.id,
+                shouldFocusOmniboxOnOpen(source, cleanUrl.isBlank())
+            )
         }
         _overlayScreen.value = OverlayScreen.NONE
         persistSession()
     }
 
     fun selectTab(tabId: String) {
+        // Switching tabs never pops the omnibox or keyboard up. An
+        // explicit blank New Tab re-emits focus=true right after this.
+        emitOmniboxFocus(tabId, focus = false)
         applyFullscreenEvent(FullscreenEvent.TabSwitched(tabId))
         _chromeVisible.value = true
         lastScrollY = 0
@@ -595,6 +631,28 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     fun assignTabToGroup(tabId: String, groupId: String?) {
         _tabs.update { list -> list.map { if (it.id == tabId) it.copy(groupId = groupId) else it } }
+        persistSession()
+    }
+
+    /** Rename and recolor a group, like Chrome group editing. */
+    fun updateTabGroup(groupId: String, name: String, color: TabGroupColor) {
+        _tabGroups.update { list ->
+            list.map {
+                if (it.id == groupId) {
+                    it.copy(name = name.trim().ifBlank { it.name }, color = color)
+                } else it
+            }
+        }
+        persistTabGroups()
+    }
+
+    /** Remove a group; its tabs stay open, ungrouped, like Chrome. */
+    fun ungroupTabs(groupId: String) {
+        _tabs.update { list ->
+            list.map { if (it.groupId == groupId) it.copy(groupId = null) else it }
+        }
+        _tabGroups.update { list -> list.filterNot { it.id == groupId } }
+        persistTabGroups()
         persistSession()
     }
 
@@ -780,7 +838,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             isPrivate = source.isPrivate,
             groupId = groupId,
             switchTo = true,
-            insertAfterTabId = source.id
+            insertAfterTabId = source.id,
+            source = TabOpenSource.LINK
         )
     }
 
@@ -792,7 +851,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             isPrivate = source?.isPrivate ?: false,
             groupId = groupId,
             switchTo = true,
-            insertAfterTabId = source?.id
+            insertAfterTabId = source?.id,
+            source = TabOpenSource.LINK
         )
     }
 
@@ -820,7 +880,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             isPrivate = source?.isPrivate ?: false,
             groupId = group.id,
             switchTo = true,
-            insertAfterTabId = source?.id
+            insertAfterTabId = source?.id,
+            source = TabOpenSource.LINK
         )
     }
 
