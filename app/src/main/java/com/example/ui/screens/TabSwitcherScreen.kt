@@ -12,7 +12,9 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -28,11 +30,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.grid.items
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -44,6 +46,8 @@ import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material.icons.outlined.KeyboardArrowDown
+import androidx.compose.material.icons.outlined.KeyboardArrowUp
 import androidx.compose.material.icons.outlined.ClearAll
 import androidx.compose.material.icons.outlined.Public
 import androidx.compose.material3.AlertDialog
@@ -57,6 +61,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -76,6 +81,9 @@ import com.example.data.model.BrowserTab
 import com.example.data.model.RecentlyClosedTab
 import com.example.data.model.TabGroup
 import com.example.data.model.TabGroupColor
+import com.example.data.model.TabGroupSection
+import com.example.data.model.groupTabSections
+import com.example.data.model.visibleTabsInSection
 import com.example.ui.components.HelixMark
 
 /**
@@ -99,13 +107,18 @@ fun TabSwitcherScreen(
     onReopenLastClosed: () -> Unit,
     onCreateTabGroup: (String, TabGroupColor, String?) -> Unit,
     onAssignTabToGroup: (String, String?) -> Unit,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    highlightGroupId: String? = null,
+    onToggleGroupCollapsed: (String) -> Unit = {},
+    onUpdateTabGroup: (String, String, TabGroupColor) -> Unit = { _, _, _ -> },
+    onUngroupTabs: (String) -> Unit = {}
 ) {
     BackHandler(onBack = onBack)
 
     var showPrivateOnly by remember { mutableStateOf(false) }
     var showNewGroupDialog by remember { mutableStateOf(false) }
     var groupTargetTabId by remember { mutableStateOf<String?>(null) }
+    var editingGroup by remember { mutableStateOf<TabGroup?>(null) }
 
     val filteredTabs = remember(tabs, showPrivateOnly) {
         tabs.filter { it.isPrivate == showPrivateOnly }
@@ -192,36 +205,6 @@ fun TabSwitcherScreen(
                 }
             }
 
-            if (tabGroups.isNotEmpty()) {
-                LazyRow(
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    items(tabGroups, key = { it.id }) { grp ->
-                        val count = tabs.count { it.groupId == grp.id }
-                        Surface(
-                            shape = RoundedCornerShape(50),
-                            color = Color(grp.color.colorHex).copy(alpha = 0.18f),
-                            border = BorderStroke(1.dp, Color(grp.color.colorHex))
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(8.dp)
-                                        .clip(CircleShape)
-                                        .background(Color(grp.color.colorHex))
-                                )
-                                Spacer(Modifier.width(6.dp))
-                                Text("${grp.name} ($count)", style = MaterialTheme.typography.labelLarge)
-                            }
-                        }
-                    }
-                }
-            }
-
             AnimatedContent(
                 targetState = showPrivateOnly,
                 transitionSpec = {
@@ -260,33 +243,73 @@ fun TabSwitcherScreen(
                         }
                     }
                 } else {
+                    // Chrome-style sections: each group gets a colored
+                    // header pill with name and count, member cards
+                    // carry the group color, groups collapse, and
+                    // ungrouped tabs sit in their own section last.
+                    val sections = remember(sectionTabs, tabGroups, activeTabId) {
+                        groupTabSections(sectionTabs, tabGroups, activeTabId)
+                    }
+                    val gridState = rememberLazyGridState()
+                    LaunchedEffect(highlightGroupId, sections) {
+                        val target = highlightGroupId ?: return@LaunchedEffect
+                        var index = 0
+                        for (section in sections) {
+                            if (section.group?.id == target) {
+                                runCatching { gridState.animateScrollToItem(index) }
+                                break
+                            }
+                            index += 1 + visibleTabsInSection(section).size
+                        }
+                    }
                     LazyVerticalGrid(
                         columns = GridCells.Fixed(2),
+                        state = gridState,
                         modifier = Modifier.fillMaxSize(),
                         contentPadding = PaddingValues(16.dp),
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        items(sectionTabs, key = { it.id }) { tab ->
-                            TabPreviewCard(
-                                tab = tab,
-                                isActive = tab.id == activeTabId,
-                                group = tabGroups.firstOrNull { it.id == tab.groupId },
-                                thumbnail = thumbnails[tab.id],
-                                showGroupAction = tabGroups.isNotEmpty(),
-                                canCloseOthers = tabs.size > 1,
-                                animationsEnabled = animationsEnabled,
-                                modifier = Modifier.animateItem(),
-                                onSelect = {
-                                    onSelectTab(tab.id)
-                                    onBack()
-                                },
-                                onClose = { onCloseTab(tab.id) },
-                                onTogglePin = { onTogglePinTab(tab.id) },
-                                onDuplicate = { onDuplicateTab(tab.id) },
-                                onAssignGroup = { groupTargetTabId = tab.id },
-                                onCloseOthers = { onCloseOtherTabs(tab.id) }
-                            )
+                        sections.forEach { section ->
+                            item(
+                                key = "header_${section.group?.id ?: "ungrouped"}",
+                                span = { GridItemSpan(2) }
+                            ) {
+                                GroupSectionHeader(
+                                    section = section,
+                                    highlighted = section.group?.id == highlightGroupId,
+                                    onToggleCollapsed = {
+                                        section.group?.let {
+                                            onToggleGroupCollapsed(it.id)
+                                        }
+                                    },
+                                    onEditGroup = { editingGroup = section.group }
+                                )
+                            }
+                            items(
+                                visibleTabsInSection(section),
+                                key = { it.id }
+                            ) { tab ->
+                                TabPreviewCard(
+                                    tab = tab,
+                                    isActive = tab.id == activeTabId,
+                                    group = section.group,
+                                    thumbnail = thumbnails[tab.id],
+                                    showGroupAction = tabGroups.isNotEmpty(),
+                                    canCloseOthers = tabs.size > 1,
+                                    animationsEnabled = animationsEnabled,
+                                    modifier = Modifier.animateItem(),
+                                    onSelect = {
+                                        onSelectTab(tab.id)
+                                        onBack()
+                                    },
+                                    onClose = { onCloseTab(tab.id) },
+                                    onTogglePin = { onTogglePinTab(tab.id) },
+                                    onDuplicate = { onDuplicateTab(tab.id) },
+                                    onAssignGroup = { groupTargetTabId = tab.id },
+                                    onCloseOthers = { onCloseOtherTabs(tab.id) }
+                                )
+                            }
                         }
                     }
                 }
@@ -345,6 +368,66 @@ fun TabSwitcherScreen(
         )
     }
 
+    editingGroup?.let { group ->
+        var editedName by remember(group.id) { mutableStateOf(group.name) }
+        var editedColor by remember(group.id) { mutableStateOf(group.color) }
+        AlertDialog(
+            onDismissRequest = { editingGroup = null },
+            title = { Text("Edit tab group") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                    OutlinedTextField(
+                        value = editedName,
+                        onValueChange = { editedName = it },
+                        label = { Text("Group name") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        TabGroupColor.entries.forEach { color ->
+                            Box(
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(color.colorHex))
+                                    .clickable { editedColor = color },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                if (editedColor == color) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(13.dp)
+                                            .clip(CircleShape)
+                                            .background(Color.White)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    TextButton(
+                        onClick = {
+                            editingGroup = null
+                            onUngroupTabs(group.id)
+                        }
+                    ) {
+                        Text("Ungroup tabs")
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        editingGroup = null
+                        onUpdateTabGroup(group.id, editedName, editedColor)
+                    }
+                ) { Text("Save") }
+            },
+            dismissButton = {
+                TextButton(onClick = { editingGroup = null }) { Text("Cancel") }
+            }
+        )
+    }
+
     groupTargetTabId?.let { targetId ->
         AlertDialog(
             onDismissRequest = { groupTargetTabId = null },
@@ -369,6 +452,138 @@ fun TabSwitcherScreen(
                 TextButton(onClick = { groupTargetTabId = null }) { Text("Close") }
             }
         )
+    }
+}
+
+/**
+ * Chrome-style group header: colored pill with dot, name and count
+ * badge, collapse chevron, and a clear marker on the group holding
+ * the active tab. Long-press edits the group. Ungrouped tabs get a
+ * quiet label instead.
+ */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun GroupSectionHeader(
+    section: TabGroupSection,
+    highlighted: Boolean,
+    onToggleCollapsed: () -> Unit,
+    onEditGroup: () -> Unit
+) {
+    val group = section.group
+    if (group == null) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text(
+                text = "Ungrouped",
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Text(
+                text = "${section.tabs.size}",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            if (section.containsActiveTab) {
+                Text(
+                    text = "Current tab here",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        }
+        return
+    }
+    val groupColor = Color(group.color.colorHex)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Surface(
+            shape = RoundedCornerShape(999.dp),
+            color = groupColor.copy(alpha = if (highlighted) 0.38f else 0.22f),
+            border = BorderStroke(
+                width = if (highlighted || section.containsActiveTab) 2.dp else 1.2.dp,
+                color = groupColor
+            ),
+            modifier = Modifier
+                .combinedClickable(
+                    onClick = onToggleCollapsed,
+                    onLongClick = onEditGroup
+                )
+                .testTag("group_header_${group.id}")
+        ) {
+            Row(
+                modifier = Modifier.padding(
+                    start = 12.dp, end = 5.dp, top = 5.dp, bottom = 5.dp
+                ),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(7.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(10.dp)
+                        .clip(CircleShape)
+                        .background(groupColor)
+                )
+                Text(
+                    text = group.name,
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = groupColor
+                ) {
+                    Text(
+                        text = "${section.tabs.size}",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White,
+                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                    )
+                }
+                Icon(
+                    imageVector = if (group.isCollapsed) {
+                        Icons.Outlined.KeyboardArrowDown
+                    } else {
+                        Icons.Outlined.KeyboardArrowUp
+                    },
+                    contentDescription = if (group.isCollapsed) {
+                        "Expand group"
+                    } else {
+                        "Collapse group"
+                    },
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+        }
+        if (section.containsActiveTab) {
+            Text(
+                text = "Current group",
+                style = MaterialTheme.typography.labelSmall,
+                color = groupColor,
+                fontWeight = FontWeight.Bold
+            )
+        }
+        if (group.isCollapsed) {
+            Text(
+                text = "Collapsed",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
     }
 }
 
@@ -401,13 +616,26 @@ private fun TabPreviewCard(
         color = if (isActive) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f)
         else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
         border = BorderStroke(
-            width = if (isActive) 2.dp else 1.dp,
-            color = if (isActive) MaterialTheme.colorScheme.primary
-            else MaterialTheme.colorScheme.outline.copy(alpha = 0.3f)
+            width = if (isActive) 2.dp else 1.2.dp,
+            color = when {
+                group != null -> Color(group.color.colorHex)
+                isActive -> MaterialTheme.colorScheme.primary
+                else -> MaterialTheme.colorScheme.outline.copy(alpha = 0.3f)
+            }
         ),
         modifier = modifier.testTag("tab_card_${tab.id}")
     ) {
         Column {
+            if (group != null) {
+                // Group color strip across the top of the card, the
+                // way Chrome tints grouped tabs.
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(5.dp)
+                        .background(Color(group.color.colorHex))
+                )
+            }
             Box(
                 modifier = Modifier
                     .fillMaxWidth()

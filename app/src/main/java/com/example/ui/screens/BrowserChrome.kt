@@ -4,7 +4,9 @@ import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -76,6 +78,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -83,13 +86,17 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -99,7 +106,11 @@ import com.example.data.local.HistoryEntity
 import com.example.data.model.BrowserTab
 import com.example.data.model.TabGroup
 import com.example.data.model.OverlayScreen
+import com.example.data.model.OmniboxFocusEvent
 import com.example.data.model.ReaderArticle
+import com.example.data.model.TabGroupColor
+import com.example.data.model.selectAllRange
+import com.example.data.model.shouldKeepSelectAll
 import com.example.ui.components.ScannableQrCodeView
 import com.example.ui.theme.ShieldEmerald
 
@@ -107,6 +118,7 @@ import com.example.ui.theme.ShieldEmerald
  * Compact, mainstream-quality browser toolbar with consistent icon sizing,
  * clean omnibox pill, and maximum vertical space for webpages.
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun HelixBrowserBar(
     activeTab: BrowserTab,
@@ -128,11 +140,39 @@ fun HelixBrowserBar(
     group: TabGroup? = null,
     groupTabCount: Int = 0,
     onCycleGroupTab: () -> Unit = {},
+    omniboxFocusEvent: OmniboxFocusEvent? = null,
+    onOpenGroupTabs: () -> Unit = onOpenTabs,
+    onUpdateGroup: (String, TabGroupColor) -> Unit = { _, _ -> },
+    onUngroupGroup: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
-    var addressText by remember(activeTab.id) { mutableStateOf(activeTab.url) }
-    var isFocused by remember { mutableStateOf(false) }
+    // Field and focus state are keyed by tab: switching tabs can never
+    // carry a focused, expanded omnibox (and its keyboard) into the
+    // newly opened tab.
+    var addressField by remember(activeTab.id) {
+        mutableStateOf(TextFieldValue(activeTab.url))
+    }
+    var isFocused by remember(activeTab.id) { mutableStateOf(false) }
+    // Set on focus gain; the focusing tap then tries to place the
+    // cursor, and that selection-only change must not undo select-all.
+    var justFocusedSelectAll by remember(activeTab.id) { mutableStateOf(false) }
+    var showGroupEdit by remember(activeTab.id) { mutableStateOf(false) }
     val focusManager = LocalFocusManager.current
+    val omniboxFocusRequester = remember { FocusRequester() }
+    val addressText = addressField.text
+
+    // Tab-open focus instructions. Link and group opens arrive with
+    // focus=false: clear focus so the page loads quietly, keyboard
+    // down, no omnibox popup. Only an explicit blank New Tab focuses.
+    LaunchedEffect(omniboxFocusEvent?.sequence) {
+        val event = omniboxFocusEvent ?: return@LaunchedEffect
+        if (event.tabId != activeTab.id) return@LaunchedEffect
+        if (event.focus) {
+            runCatching { omniboxFocusRequester.requestFocus() }
+        } else {
+            focusManager.clearFocus()
+        }
+    }
 
     val displayHost = remember(activeTab.url) {
         if (activeTab.isHomepage) ""
@@ -208,14 +248,24 @@ fun HelixBrowserBar(
                             .padding(horizontal = 12.dp, vertical = 4.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
+                        // Chrome group chip: group color pill, name, and
+                        // a filled count badge. Tap opens the switcher
+                        // at this group; long-press edits the group.
                         Surface(
-                            onClick = onOpenTabs,
                             shape = RoundedCornerShape(999.dp),
-                            color = Color(group.color.colorHex).copy(alpha = 0.18f),
-                            border = BorderStroke(1.dp, Color(group.color.colorHex).copy(alpha = 0.7f))
+                            color = Color(group.color.colorHex).copy(alpha = 0.22f),
+                            border = BorderStroke(1.2.dp, Color(group.color.colorHex)),
+                            modifier = Modifier
+                                .combinedClickable(
+                                    onClick = onOpenGroupTabs,
+                                    onLongClick = { showGroupEdit = true }
+                                )
+                                .testTag("group_chip")
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                modifier = Modifier.padding(
+                                    start = 10.dp, end = 5.dp, top = 4.dp, bottom = 4.dp
+                                ),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(7.dp)
                             ) {
@@ -227,15 +277,22 @@ fun HelixBrowserBar(
                                 Text(
                                     text = group.name,
                                     style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = FontWeight.SemiBold,
+                                    fontWeight = FontWeight.Bold,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
-                                Text(
-                                    text = if (groupTabCount == 1) "1 tab" else "$groupTabCount tabs",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
+                                Surface(
+                                    shape = RoundedCornerShape(999.dp),
+                                    color = Color(group.color.colorHex)
+                                ) {
+                                    Text(
+                                        text = "$groupTabCount",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = Color.White,
+                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                    )
+                                }
                             }
                         }
                         if (groupTabCount > 1) {
@@ -322,8 +379,34 @@ fun HelixBrowserBar(
                                 )
                             }
                             BasicTextField(
-                                value = if (isFocused) addressText else displayHost,
-                                onValueChange = { addressText = it },
+                                value = if (isFocused) {
+                                    addressField
+                                } else {
+                                    TextFieldValue(displayHost)
+                                },
+                                onValueChange = { newValue ->
+                                    addressField = if (
+                                        shouldKeepSelectAll(
+                                            justFocusedSelectAll,
+                                            addressField.text,
+                                            newValue.text
+                                        )
+                                    ) {
+                                        // The focusing tap tried to drop
+                                        // the cursor where it landed.
+                                        // Chrome selects the whole URL
+                                        // instead, so typing replaces it.
+                                        justFocusedSelectAll = false
+                                        val (start, end) =
+                                            selectAllRange(newValue.text.length)
+                                        newValue.copy(
+                                            selection = TextRange(start, end)
+                                        )
+                                    } else {
+                                        justFocusedSelectAll = false
+                                        newValue
+                                    }
+                                },
                                 singleLine = true,
                                 textStyle = MaterialTheme.typography.bodyMedium.copy(
                                     color = MaterialTheme.colorScheme.onSurface
@@ -338,9 +421,28 @@ fun HelixBrowserBar(
                                 ),
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .focusRequester(omniboxFocusRequester)
                                     .onFocusChanged { focusState ->
+                                        val gained = focusState.isFocused && !isFocused
                                         isFocused = focusState.isFocused
-                                        if (focusState.isFocused) addressText = activeTab.url
+                                        if (gained) {
+                                            // Select the whole URL on tap,
+                                            // like Chrome. Programmatic URL
+                                            // updates while typing never
+                                            // touch the field; only focus
+                                            // gain and tab change do.
+                                            val url = activeTab.url
+                                            val (start, end) =
+                                                selectAllRange(url.length)
+                                            addressField = TextFieldValue(
+                                                text = url,
+                                                selection = TextRange(start, end)
+                                            )
+                                            justFocusedSelectAll = url.isNotEmpty()
+                                        }
+                                        if (!focusState.isFocused) {
+                                            justFocusedSelectAll = false
+                                        }
                                     }
                                     .testTag("address_bar_input")
                             )
@@ -348,7 +450,7 @@ fun HelixBrowserBar(
 
                         if (isFocused && addressText.isNotEmpty()) {
                             IconButton(
-                                onClick = { addressText = "" },
+                                onClick = { addressField = TextFieldValue("") },
                                 modifier = Modifier.size(36.dp)
                             ) {
                                 Icon(Icons.Outlined.Close, contentDescription = "Clear", modifier = Modifier.size(18.dp))
@@ -463,6 +565,72 @@ fun HelixBrowserBar(
                 HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.22f))
             }
         }
+    }
+
+    // Long-press on the group chip: rename, recolor, or ungroup,
+    // like Chrome group editing. Tabs stay open when ungrouped.
+    if (showGroupEdit && group != null) {
+        var editedName by remember(group.id) { mutableStateOf(group.name) }
+        var editedColor by remember(group.id) { mutableStateOf(group.color) }
+        AlertDialog(
+            onDismissRequest = { showGroupEdit = false },
+            title = { Text("Edit tab group") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                    OutlinedTextField(
+                        value = editedName,
+                        onValueChange = { editedName = it },
+                        label = { Text("Group name") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        TabGroupColor.entries.forEach { color ->
+                            Box(
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .background(
+                                        Color(color.colorHex),
+                                        RoundedCornerShape(999.dp)
+                                    )
+                                    .clickable { editedColor = color },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                if (editedColor == color) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(13.dp)
+                                            .background(
+                                                Color.White,
+                                                RoundedCornerShape(999.dp)
+                                            )
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    TextButton(
+                        onClick = {
+                            showGroupEdit = false
+                            onUngroupGroup()
+                        }
+                    ) {
+                        Text("Ungroup tabs")
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showGroupEdit = false
+                        onUpdateGroup(editedName, editedColor)
+                    }
+                ) { Text("Save") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showGroupEdit = false }) { Text("Cancel") }
+            }
+        )
     }
 }
 

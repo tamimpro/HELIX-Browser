@@ -68,11 +68,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -82,6 +85,8 @@ import com.example.data.local.ShortcutEntity
 import com.example.data.model.BrowserSettings
 import com.example.data.model.OverlayScreen
 import com.example.data.model.WallpaperPreset
+import com.example.data.model.selectAllRange
+import com.example.data.model.shouldKeepSelectAll
 import com.example.ui.components.CosmicBackground
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -101,7 +106,9 @@ fun CosmicHomepageScreen(
     onDeleteShortcut: (Long) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    var searchInput by remember { mutableStateOf("") }
+    var searchField by remember { mutableStateOf(TextFieldValue("")) }
+    var searchFocused by remember { mutableStateOf(false) }
+    var searchJustFocused by remember { mutableStateOf(false) }
     var editingShortcut by remember { mutableStateOf<ShortcutEntity?>(null) }
     var showAddShortcutDialog by remember { mutableStateOf(false) }
 
@@ -203,8 +210,26 @@ fun CosmicHomepageScreen(
                                     .size(20.dp)
                             )
                             OutlinedTextField(
-                                value = searchInput,
-                                onValueChange = { searchInput = it },
+                                value = searchField,
+                                onValueChange = { newValue ->
+                                    searchField = if (
+                                        shouldKeepSelectAll(
+                                            searchJustFocused,
+                                            searchField.text,
+                                            newValue.text
+                                        )
+                                    ) {
+                                        searchJustFocused = false
+                                        val (start, end) =
+                                            selectAllRange(newValue.text.length)
+                                        newValue.copy(
+                                            selection = TextRange(start, end)
+                                        )
+                                    } else {
+                                        searchJustFocused = false
+                                        newValue
+                                    }
+                                },
                                 placeholder = {
                                     Text(
                                         text = "Search ${settings.searchEngine.displayName} or type URL",
@@ -217,9 +242,9 @@ fun CosmicHomepageScreen(
                                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
                                 keyboardActions = KeyboardActions(
                                     onGo = {
-                                        if (searchInput.isNotBlank()) {
-                                            onNavigateUrl(searchInput)
-                                            searchInput = ""
+                                        if (searchField.text.isNotBlank()) {
+                                            onNavigateUrl(searchField.text)
+                                            searchField = TextFieldValue("")
                                         }
                                     }
                                 ),
@@ -232,6 +257,25 @@ fun CosmicHomepageScreen(
                                 ),
                                 modifier = Modifier
                                     .weight(1f)
+                                    .onFocusChanged { focusState ->
+                                        val gained =
+                                            focusState.isFocused && !searchFocused
+                                        searchFocused = focusState.isFocused
+                                        if (gained && searchField.text.isNotEmpty()) {
+                                            // Same select-all as the
+                                            // omnibox when text is present.
+                                            val (start, end) = selectAllRange(
+                                                searchField.text.length
+                                            )
+                                            searchField = searchField.copy(
+                                                selection = TextRange(start, end)
+                                            )
+                                            searchJustFocused = true
+                                        }
+                                        if (!focusState.isFocused) {
+                                            searchJustFocused = false
+                                        }
+                                    }
                                     .testTag("homepage_search_input")
                             )
                             IconButton(
