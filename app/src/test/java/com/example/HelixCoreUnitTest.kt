@@ -1,5 +1,6 @@
 package com.example
 
+import com.example.core.SafeCall
 import com.example.data.local.AdBlockRuleEntity
 import com.example.data.model.BrowserSettings
 import com.example.data.model.SearchEnginePreset
@@ -83,5 +84,25 @@ class HelixCoreUnitTest {
         assertTrue(AdBlockEngine.TRACKER_DOMAINS.contains("google-analytics.com"))
         assertTrue(AdBlockEngine.MALWARE_DOMAINS.contains("coinhive.com"))
         assertEquals(BlockCategory.AD, BlockCategory.valueOf("AD"))
+    }
+
+    @Test
+    fun safeCallSwallowsFailuresAndReturnsFallback() {
+        assertEquals(7, SafeCall.safeCall("test", 7) { throw RuntimeException("boom") })
+        assertEquals(3, SafeCall.safeCall("test", 7) { 3 })
+        assertFalse(SafeCall.safeRun("test") { throw IllegalStateException("boom") })
+        assertTrue(SafeCall.safeRun("test") { })
+    }
+
+    @Test
+    fun fileNamesAndUrlsAreValidated() {
+        assertEquals("evil.apk", SafeCall.sanitizeFileName("../../evil.apk"))
+        assertEquals("helix-download", SafeCall.sanitizeFileName("..."))
+        assertEquals("report.pdf", SafeCall.sanitizeFileName("report.pdf"))
+        assertTrue(SafeCall.isSafeWebUrl("https://example.com"))
+        assertTrue(SafeCall.isSafeWebUrl("http://example.com"))
+        assertFalse(SafeCall.isSafeWebUrl("javascript:alert(1)"))
+        assertFalse(SafeCall.isSafeWebUrl("file:///etc/passwd"))
+        assertFalse(SafeCall.isSafeWebUrl(null))
     }
 }
