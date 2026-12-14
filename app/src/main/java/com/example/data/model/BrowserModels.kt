@@ -155,7 +155,7 @@ data class BrowserSettings(
     val wallpaperBlurDp: Float = 0f,
     val cardOpacity: Float = 0.78f,
     val animatedStarfield: Boolean = false,
-    val searchEngine: SearchEnginePreset = SearchEnginePreset.DUCKDUCKGO,
+    val searchEngine: SearchEnginePreset = SearchEnginePreset.GOOGLE,
     val customSearchUrl: String = "https://www.google.com/search?q=%s",
     val startupBehavior: StartupBehavior = StartupBehavior.RESTORE_SESSION,
     val defaultDesktopMode: Boolean = false,
@@ -169,7 +169,8 @@ data class BrowserSettings(
     val blockThirdPartyCookies: Boolean = true,
     val blockPopups: Boolean = true,
     val blockWebRtcMediaAuto: Boolean = false,
-    val fingerprintingHardening: Boolean = true,
+    val fingerprintingHardening: Boolean = false,
+    val privacyLevel: PrivacyLevel = PrivacyLevel.BALANCED,
     val secureDnsLabel: String = "Cloudflare (1.1.1.1)",
     val dohProvider: DohProvider = DohProvider.CLOUDFLARE,
     val dohCustomUrl: String = "",
@@ -196,3 +197,71 @@ enum class OverlayScreen {
     SETTINGS,
     WALLPAPER_STUDIO
 }
+
+/**
+ * Privacy level. Balanced is the default: strict tracking protection, cookie
+ * isolation, encrypted DNS and WebRTC host obfuscation stay on, but the
+ * browser still looks like a normal phone (real timezone, natural canvas),
+ * so sites like Google rarely throw a captcha and privacy score sites do
+ * not flag the disguise itself. Strict turns on full fingerprinting
+ * resistance, which spoofs timezone and randomizes canvas; that protects
+ * more, but score sites rate it lower and Google asks "are you a robot"
+ * more often. Neither level hides your IP address like a VPN.
+ */
+enum class PrivacyLevel(val label: String, val subtitle: String) {
+    BALANCED(
+        "Balanced (recommended)",
+        "Strong tracking protection, normal timezone and canvas, fewer captchas"
+    ),
+    STRICT(
+        "Strict",
+        "Full fingerprinting resistance, spoofed timezone, more captchas"
+    )
+}
+
+/** Gecko prefs derived from a [PrivacyLevel]. Pure logic, unit tested. */
+data class PrivacyPrefs(
+    val resistFingerprinting: Boolean,
+    val resistFingerprintingPrivate: Boolean,
+    val fingerprintingProtection: Boolean,
+    val webRtcObfuscateHostAddresses: Boolean,
+    val webRtcDefaultAddressOnly: Boolean,
+    val webRtcNoHost: Boolean
+)
+
+fun privacyPrefsFor(level: PrivacyLevel, blockWebRtcMediaAuto: Boolean): PrivacyPrefs =
+    when (level) {
+        PrivacyLevel.BALANCED -> PrivacyPrefs(
+            resistFingerprinting = false,
+            resistFingerprintingPrivate = true,
+            fingerprintingProtection = true,
+            webRtcObfuscateHostAddresses = true,
+            webRtcDefaultAddressOnly = true,
+            webRtcNoHost = blockWebRtcMediaAuto
+        )
+        PrivacyLevel.STRICT -> PrivacyPrefs(
+            resistFingerprinting = true,
+            resistFingerprintingPrivate = true,
+            fingerprintingProtection = true,
+            webRtcObfuscateHostAddresses = true,
+            webRtcDefaultAddressOnly = true,
+            webRtcNoHost = true
+        )
+    }
+
+/** True for YouTube watch, mobile, music and short-link hosts. Pure, unit tested. */
+fun isYouTubeUrl(url: String?): Boolean {
+    if (url.isNullOrBlank()) return false
+    val host = url.substringAfter("://", url)
+        .substringBefore('/')
+        .substringBefore('?')
+        .substringBefore(':')
+        .lowercase()
+        .removePrefix("www.")
+    return host == "youtube.com" || host.endsWith(".youtube.com") ||
+        host == "youtu.be" || host == "youtube-nocookie.com" ||
+        host.endsWith(".youtube-nocookie.com")
+}
+
+const val HELIX_TUBE_URL = "https://m.youtube.com"
+const val HELIX_TUBE_NAME = "HelixTube"
