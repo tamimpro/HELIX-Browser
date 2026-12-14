@@ -72,6 +72,12 @@ android {
     }
   }
   packaging {
+    // GeckoView ships a huge native engine (libxul.so). Legacy packaging
+    // extracts the .so files at install time, which is how Mozilla's own
+    // APKs ship; without it the engine can fail to load on some devices.
+    jniLibs {
+      useLegacyPackaging = true
+    }
     resources {
       excludes += setOf(
         "/META-INF/{AL2.0,LGPL2.1}",
